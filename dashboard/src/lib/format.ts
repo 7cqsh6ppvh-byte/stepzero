@@ -1,0 +1,233 @@
+import type { MetricPoint } from "./types";
+
+// Theme-aware run colors, defined in index.css.
+export const RUN_PALETTE = [
+  "var(--c1)",
+  "var(--c2)",
+  "var(--c3)",
+  "var(--c4)",
+  "var(--c5)",
+  "var(--c6)",
+];
+
+// Axis ticks: three significant digits and no trailing zeros ("12", "6.75", "1.5e-3").
+export function formatTick(n: number, key?: string): string {
+  if (n === 0) return "0";
+  if (key === "lr" || Math.abs(n) < 0.01) return n.toExponential(1).replace(".0e", "e");
+  if (key === "mfu") return `${Number(n.toPrecision(3))}%`;
+  if (Math.abs(n) >= 1000) return formatCompact(n, 0);
+  return String(Number(n.toPrecision(3)));
+}
+
+export function formatCompact(n: number | null | undefined, digits = 1): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(digits)}B`;
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(digits)}M`;
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(digits)}k`;
+  return n.toFixed(abs < 10 && !Number.isInteger(n) ? 2 : 0);
+}
+
+export function formatMetric(n: number | null | undefined, key?: string): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  if (key === "lr") return n === 0 ? "0" : n.toExponential(1);
+  if (key === "kl") return n.toFixed(4);
+  if (key === "tok_per_sec") return `${formatCompact(n, 1)}/s`;
+  if (key === "mfu") return `${n.toFixed(1)}%`;
+  if (key === "vram_gb") return `${n.toFixed(1)} GB`;
+  if (key === "reward" || key === "pass_at_1") return n.toFixed(3);
+  if (Math.abs(n) >= 1000) return formatCompact(n, 1);
+  if (Math.abs(n) < 0.01 && n !== 0) return n.toExponential(2);
+  return n.toFixed(3);
+}
+
+export function formatDuration(seconds: number | undefined): string {
+  if (seconds === undefined || Number.isNaN(seconds)) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const m = Math.floor(seconds / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+export function formatRelativeTime(iso: string): string {
+  const diff = Math.max(0, Date.now() - new Date(iso).getTime()) / 1000;
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+export function emaSmooth(values: (number | null)[], weight: number): (number | null)[] {
+  if (weight <= 0) return values;
+  const out: (number | null)[] = [];
+  let last: number | null = null;
+  for (const v of values) {
+    if (v === null || v === undefined || Number.isNaN(v)) {
+      out.push(null);
+      continue;
+    }
+    last = last === null ? v : weight * last + (1 - weight) * v;
+    out.push(last);
+  }
+  return out;
+}
+
+export function flattenConfig(
+  obj: Record<string, unknown>,
+  prefix = "",
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      Object.assign(out, flattenConfig(v as Record<string, unknown>, key));
+    } else if (Array.isArray(v)) {
+      out[key] = `[${v.join(", ")}]`;
+    } else {
+      out[key] = String(v);
+    }
+  }
+  return out;
+}
+
+export function getXValue(pt: MetricPoint, mode: "step" | "tokens" | "wall_time"): number {
+  if (mode === "tokens") return pt.tokens ?? pt.step;
+  if (mode === "wall_time") return pt.wall_time ?? pt.step;
+  return pt.step;
+}
+
+export type MetricGroup = "objective" | "rl" | "system";
+
+export interface ChartSpec {
+  key: string;
+  title: string;
+  description?: string;
+  group: MetricGroup;
+  allowLog?: boolean;
+  domain?: [number | "auto", number | "auto"];
+}
+
+export const GROUP_LABELS: Record<MetricGroup, string> = {
+  objective: "Loss and optimization",
+  rl: "Policy",
+  system: "System",
+};
+
+export const KNOWN_CHARTS: ChartSpec[] = [
+  {
+    key: "loss",
+    title: "Training loss",
+    description:
+      "Cross-entropy error on training batches (−ln p of the true next token). Random weights start near ln(vocab) ≈ 10.8; steady downward progress means the model is learning.",
+    group: "objective",
+    allowLog: true,
+  },
+  {
+    key: "val_loss",
+    title: "Validation loss",
+    description:
+      "Loss on held-out text the model never trains on. If training loss keeps falling while validation loss rises, the model is overfitting.",
+    group: "objective",
+    allowLog: true,
+  },
+  {
+    key: "grad_norm",
+    title: "Gradient norm",
+    description:
+      "Global L2 size of all weight gradients before clipping. Sudden sharp spikes warn of training instability, a too-high learning rate, or missing QK-Norm.",
+    group: "objective",
+    allowLog: true,
+  },
+  {
+    key: "lr",
+    title: "Learning rate",
+    description:
+      "Step-size multiplier applied to weight updates over time (linear warmup, stable plateau or cosine curve, and final decay).",
+    group: "objective",
+    allowLog: true,
+  },
+  {
+    key: "reward",
+    title: "Verifier reward",
+    description:
+      "Mean outcome score (0 to 1) from a deterministic verifier such as unit tests or math grading during RLVR.",
+    group: "rl",
+    domain: [0, 1],
+  },
+  {
+    key: "pass_at_1",
+    title: "Pass@1",
+    description: "Fraction of evaluation tasks solved correctly on a single greedy attempt.",
+    group: "rl",
+    domain: [0, 1],
+  },
+  {
+    key: "kl",
+    title: "KL divergence",
+    description:
+      "How far the RL policy has drifted from its frozen starting checkpoint. Too much drift risks reward hacking or losing coherence.",
+    group: "rl",
+  },
+  {
+    key: "entropy",
+    title: "Policy entropy",
+    description:
+      "How spread out the model's token probabilities remain. A sharp collapse toward zero means it stopped exploring new solutions.",
+    group: "rl",
+  },
+  {
+    key: "response_len",
+    title: "Response length",
+    description:
+      "Average generated tokens per RL rollout. Watch for runaway verbosity or sudden collapse.",
+    group: "rl",
+  },
+  {
+    key: "mfu",
+    title: "MFU",
+    description:
+      "Model FLOPs Utilization — share of your GPU's measured peak matmul speed spent on actual Transformer math. 35–55% on a single GPU is strong.",
+    group: "system",
+  },
+  {
+    key: "tok_per_sec",
+    title: "Throughput",
+    description: "Effective training tokens processed per second across all micro-batches.",
+    group: "system",
+  },
+  {
+    key: "vram_gb",
+    title: "Peak VRAM",
+    description:
+      "Highest GPU memory allocated during a step (model weights, gradients, optimizer states, and saved forward activations).",
+    group: "system",
+  },
+];
+
+export type ModelPresetId = "tiny" | "small" | "medium";
+
+export interface ModelPresetInfo {
+  id: ModelPresetId;
+  params: string;
+  estVramGb: number;
+  heads: number;
+  defaultKv: number;
+}
+
+export const MODEL_PRESETS: ModelPresetInfo[] = [
+  { id: "tiny", params: "25M", estVramGb: 3, heads: 6, defaultKv: 2 },
+  { id: "small", params: "114M", estVramGb: 12, heads: 12, defaultKv: 4 },
+  { id: "medium", params: "310M", estVramGb: 24, heads: 16, defaultKv: 4 },
+];
+
+export function presetVramWarning(
+  presetId: ModelPresetId,
+  gpuMemGb: number | null,
+): string | null {
+  if (gpuMemGb === null) return null;
+  const info = MODEL_PRESETS.find((p) => p.id === presetId);
+  if (!info || info.estVramGb <= gpuMemGb - 1) return null;
+  return `Needs ~${info.estVramGb} GB VRAM (detected GPU has ${Math.round(gpuMemGb)} GB) — may run out of memory.`;
+}

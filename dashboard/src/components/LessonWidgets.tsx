@@ -1,0 +1,965 @@
+import { memo, useMemo, useState } from "react";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
+
+function WidgetShell({
+  title,
+  subtitle,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="my-6 rounded-xl border border-border bg-background p-5 sm:p-6">
+      <div className="mb-4 flex items-start justify-between gap-4">
+        <div>
+          <div className="text-[14px] font-medium text-foreground">{title}</div>
+          {subtitle && <div className="mt-1 text-[13px] text-muted-foreground">{subtitle}</div>}
+        </div>
+        <span className="shrink-0 rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+          In-browser
+        </span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function ControlSlider({
+  label,
+  value,
+  display,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  display: string;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between text-[11.5px]">
+        <span className="text-muted-foreground">{label}</span>
+        <span className="font-mono font-medium text-foreground tabular-nums">{display}</span>
+      </div>
+      <Slider
+        value={[value]}
+        min={min}
+        max={max}
+        step={step}
+        onValueChange={([v]) => onChange(v ?? value)}
+      />
+    </div>
+  );
+}
+
+const LossBowlWidget = memo(function LossBowlWidget() {
+  const [lr, setLr] = useState(0.2);
+  const [steps, setSteps] = useState(6);
+  const [startW, setStartW] = useState(-1.0);
+
+  const { path, exploded } = useMemo(() => {
+    let w = startW;
+    const pts: { w: number; loss: number; grad: number }[] = [
+      { w, loss: (w - 3) ** 2, grad: 2 * (w - 3) },
+    ];
+    let blew = false;
+    for (let i = 0; i < steps; i++) {
+      const grad = 2 * (w - 3);
+      w = w - lr * grad;
+      const loss = (w - 3) ** 2;
+      pts.push({ w, loss, grad: 2 * (w - 3) });
+      if (Math.abs(w) > 50) {
+        blew = true;
+        break;
+      }
+    }
+    return { path: pts, exploded: blew };
+  }, [lr, steps, startW]);
+
+  const W = 640;
+  const H = 230;
+  const pl = 42;
+  const pr = 18;
+  const pt = 24;
+  const pb = 30;
+  const sx = (v: number) => pl + ((Math.max(-3, Math.min(9, v)) + 3) / 12) * (W - pl - pr);
+  const sy = (v: number) => H - pb - (Math.max(0, Math.min(36, v)) / 36) * (H - pt - pb);
+
+  const curvePts = useMemo(
+    () =>
+      Array.from({ length: 121 }, (_, i) => {
+        const x = -3 + i * 0.1;
+        return `${sx(x).toFixed(1)},${sy((x - 3) ** 2).toFixed(1)}`;
+      }).join(" "),
+    [],
+  );
+
+  const last = path[path.length - 1];
+  const diverging = exploded || lr >= 1.0;
+  const converged = !diverging && Math.abs(last.w - 3) < 0.05;
+  const accent = diverging ? "var(--destructive)" : "var(--good)";
+
+  return (
+    <WidgetShell
+      title="Loss bowl — L(w) = (w − 3)²"
+      subtitle="Try lr = 0.04 (slow), 0.25 (smooth), 0.90 (oscillates), and 1.06 (diverges)."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ControlSlider
+          label="Learning Rate (lr)"
+          value={lr}
+          display={lr.toFixed(2)}
+          min={0.02}
+          max={1.12}
+          step={0.02}
+          onChange={setLr}
+        />
+        <ControlSlider
+          label="Gradient Steps"
+          value={steps}
+          display={String(steps)}
+          min={0}
+          max={20}
+          step={1}
+          onChange={setSteps}
+        />
+        <ControlSlider
+          label="Starting Weight (w₀)"
+          value={startW}
+          display={startW.toFixed(1)}
+          min={-1.5}
+          max={7.5}
+          step={0.5}
+          onChange={setStartW}
+        />
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        <line
+          x1={sx(3)}
+          y1={pt}
+          x2={sx(3)}
+          y2={H - pb}
+          stroke="var(--border)"
+          strokeDasharray="3 3"
+        />
+        <line x1={pl} y1={H - pb} x2={W - pr} y2={H - pb} stroke="var(--border)" />
+        <polyline fill="none" stroke="var(--c1)" strokeWidth={2.2} points={curvePts} opacity={0.85} />
+        {path.slice(0, -1).map((p, i) => (
+          <line
+            key={i}
+            x1={sx(p.w)}
+            y1={sy(p.loss)}
+            x2={sx(path[i + 1].w)}
+            y2={sy(path[i + 1].loss)}
+            stroke={accent}
+            strokeWidth={1.8}
+            strokeDasharray="4 3"
+            opacity={0.85}
+          />
+        ))}
+        {path.map((p, i) => {
+          const isLast = i === path.length - 1;
+          return (
+            <circle
+              key={i}
+              cx={sx(p.w)}
+              cy={sy(p.loss)}
+              r={isLast ? 6 : 3}
+              fill={isLast ? accent : "var(--c1)"}
+              stroke="var(--card)"
+              strokeWidth={1.5}
+            />
+          );
+        })}
+        <text x={sx(3)} y={H - 8} fill="var(--muted-foreground)" fontSize={10.5} textAnchor="middle">
+          optimal w = 3.0
+        </text>
+        <text x={pl} y={16} fill="var(--muted-foreground)" fontSize={10.5}>
+          Loss L(w)
+        </text>
+        <text x={W - pr} y={16} fill={accent} fontSize={11} textAnchor="end">
+          {diverging
+            ? "EXPLODING (lr ≥ 1.0 overshoots wider every step)"
+            : converged
+              ? "CONVERGED at minimum w ≈ 3.0"
+              : "Stepping downhill"}
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          step <strong className="text-foreground">{path.length - 1}</strong>
+        </span>
+        <span>
+          w = <strong className="text-foreground">{last.w.toFixed(3)}</strong>
+        </span>
+        <span>
+          loss = <strong className="text-foreground">{last.loss.toFixed(4)}</strong>
+        </span>
+        <span>
+          next grad ={" "}
+          <strong className="text-foreground">
+            {last.grad >= 0 ? "+" : ""}
+            {last.grad.toFixed(3)}
+          </strong>
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const XS = [-2.0, -1.4, -0.8, -0.2, 0.4, 1.0, 1.6, 2.2];
+const YS = [-2.8, -1.9, -0.5, 0.7, 1.9, 2.8, 4.3, 5.2];
+
+const LinearFitWidget = memo(function LinearFitWidget() {
+  const [steps, setSteps] = useState(12);
+  const [lr, setLr] = useState(0.08);
+
+  const { w, b, wg, bg, losses } = useMemo(() => {
+    let curW = -0.6;
+    let curB = -1.2;
+    let lastWg = 0;
+    let lastBg = 0;
+    const hist: number[] = [];
+
+    for (let s = 0; s <= steps; s++) {
+      let mse = 0;
+      let dW = 0;
+      let dB = 0;
+      for (let i = 0; i < XS.length; i++) {
+        const err = curW * XS[i] + curB - YS[i];
+        mse += err * err;
+        dW += 2 * err * XS[i];
+        dB += 2 * err;
+      }
+      mse /= XS.length;
+      dW /= XS.length;
+      dB /= XS.length;
+      hist.push(mse);
+      if (s < steps) {
+        lastWg = dW;
+        lastBg = dB;
+        curW -= lr * dW;
+        curB -= lr * dB;
+      }
+    }
+    return { w: curW, b: curB, wg: lastWg, bg: lastBg, losses: hist };
+  }, [steps, lr]);
+
+  const W = 640;
+  const H = 220;
+  const lx = (v: number) => 36 + ((v + 2.5) / 5.2) * 255;
+  const ly = (v: number) => 190 - ((v + 4.0) / 10.5) * 155;
+  const maxL = Math.max(losses[0] ?? 1, 1);
+  const nPts = Math.max(1, losses.length - 1);
+  const lossCurve = losses
+    .map((l, i) => `${(355 + (i / nPts) * 260).toFixed(1)},${(190 - (Math.min(l, maxL) / maxL) * 148).toFixed(1)}`)
+    .join(" ");
+
+  return (
+    <WidgetShell
+      title="Two-weight gradient descent (y = w·x + b)"
+      subtitle="The same 5-step update loop as the 114M model (true line: y = 2.0x + 1.0)."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Training Steps"
+          value={steps}
+          display={String(steps)}
+          min={0}
+          max={50}
+          step={1}
+          onChange={setSteps}
+        />
+        <ControlSlider
+          label="Learning Rate"
+          value={lr}
+          display={lr.toFixed(2)}
+          min={0.01}
+          max={0.25}
+          step={0.01}
+          onChange={setLr}
+        />
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        <text x={36} y={20} fill="var(--foreground)" fontSize={11}>
+          Model line (green) vs true (dashed)
+        </text>
+        <line x1={36} y1={190} x2={295} y2={190} stroke="var(--border)" />
+        <line
+          x1={lx(-2.4)}
+          y1={ly(2 * -2.4 + 1)}
+          x2={lx(2.5)}
+          y2={ly(2 * 2.5 + 1)}
+          stroke="var(--muted-foreground)"
+          strokeOpacity={0.4}
+          strokeDasharray="4 4"
+        />
+        <line
+          x1={lx(-2.4)}
+          y1={ly(w * -2.4 + b)}
+          x2={lx(2.5)}
+          y2={ly(w * 2.5 + b)}
+          stroke="var(--good)"
+          strokeWidth={2.4}
+        />
+        {XS.map((x, i) => (
+          <circle key={i} cx={lx(x)} cy={ly(YS[i])} r={4} fill="var(--c1)" />
+        ))}
+
+        <line x1={325} y1={14} x2={325} y2={206} stroke="var(--border)" />
+
+        <text x={355} y={20} fill="var(--foreground)" fontSize={11}>
+          Loss curve (MSE)
+        </text>
+        <line x1={355} y1={190} x2={615} y2={190} stroke="var(--border)" />
+        <polyline fill="none" stroke="var(--good)" strokeWidth={2.2} points={lossCurve} />
+        <text x={355} y={208} fill="var(--muted-foreground)" fontSize={10}>
+          step 0
+        </text>
+        <text x={615} y={208} fill="var(--muted-foreground)" fontSize={10} textAnchor="end">
+          step {losses.length - 1}
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          w = <strong className="text-foreground">{w.toFixed(3)}</strong> (target 2.0)
+        </span>
+        <span>
+          b = <strong className="text-foreground">{b.toFixed(3)}</strong> (target 1.0)
+        </span>
+        <span>
+          loss = <strong className="text-foreground">{losses[losses.length - 1].toFixed(4)}</strong>
+        </span>
+        <span>
+          grads ({wg >= 0 ? "+" : ""}
+          {wg.toFixed(2)}, {bg >= 0 ? "+" : ""}
+          {bg.toFixed(2)})
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const CrossEntropyWidget = memo(function CrossEntropyWidget() {
+  const [p, setP] = useState(0.25);
+  const ce = -Math.log(p);
+  const ppl = 1 / p;
+
+  const W = 640;
+  const H = 195;
+  const pl = 42;
+  const pr = 18;
+  const pt = 22;
+  const pb = 30;
+  const px = (v: number) => pl + v * (W - pl - pr);
+  const py = (v: number) => H - pb - (Math.min(v, 5) / 5) * (H - pt - pb);
+
+  const pts = useMemo(
+    () =>
+      Array.from({ length: 99 }, (_, i) => {
+        const prob = (i + 1) / 100;
+        return `${px(prob).toFixed(1)},${py(-Math.log(prob)).toFixed(1)}`;
+      }).join(" "),
+    [],
+  );
+
+  return (
+    <WidgetShell
+      title="Cross-entropy penalty — Loss = −ln(p)"
+      subtitle="Drag p toward 0.01 to see how sharply the penalty grows for confident wrong predictions."
+    >
+      <div className="mb-4 max-w-md">
+        <ControlSlider
+          label="Probability p assigned to TRUE next token"
+          value={p}
+          display={`${(p * 100).toFixed(0)}% (p = ${p.toFixed(2)})`}
+          min={0.01}
+          max={0.99}
+          step={0.01}
+          onChange={setP}
+        />
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        <line x1={pl} y1={H - pb} x2={W - pr} y2={H - pb} stroke="var(--border)" />
+        <line
+          x1={px(p)}
+          y1={py(ce)}
+          x2={px(p)}
+          y2={H - pb}
+          stroke="var(--good)"
+          strokeDasharray="3 3"
+          opacity={0.65}
+        />
+        <polyline fill="none" stroke="var(--warn)" strokeWidth={2.4} points={pts} />
+        <circle cx={px(p)} cy={py(ce)} r={6} fill="var(--good)" stroke="var(--card)" strokeWidth={1.5} />
+        <text x={pl} y={15} fill="var(--muted-foreground)" fontSize={10.5}>
+          Loss = −ln(p)
+        </text>
+        <text x={px(0.5)} y={H - 8} fill="var(--muted-foreground)" fontSize={10.5} textAnchor="middle">
+          Probability p assigned to the true next token (0 → 1)
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          loss = <strong className="text-foreground">{ce.toFixed(3)}</strong>
+        </span>
+        <span>
+          perplexity = <strong className="text-foreground">{ppl.toFixed(1)}</strong> (like guessing
+          among {ppl.toFixed(1)} equally likely words)
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const ModelSizerWidget = memo(function ModelSizerWidget() {
+  const [layers, setLayers] = useState(12);
+  const [dModel, setDModel] = useState(768);
+  const [kvRatio, setKvRatio] = useState(3); // 1=MHA, 3=GQA 3:1, 4=GQA 4:1
+  const [seqLen, setSeqLen] = useState(1024);
+  const [tied, setTied] = useState(true);
+
+  const vocab = 50304;
+  const headDim = 64;
+  const nHeads = Math.max(1, Math.floor(dModel / headDim));
+  const nKvHeads = Math.max(1, Math.floor(nHeads / kvRatio));
+  const dFf = Math.round(((dModel * 8) / 3) / 64) * 64;
+
+  const embParams = vocab * dModel * (tied ? 1 : 2);
+  const attnPerLayer = dModel * dModel * 2 + 2 * dModel * (nKvHeads * headDim);
+  const mlpPerLayer = 3 * dModel * dFf;
+  const blockParams = layers * (attnPerLayer + mlpPerLayer);
+  const totalParams = embParams + blockParams;
+  const nonEmbParams = blockParams + (tied ? 0 : vocab * dModel);
+
+  const flopsPerTok = 6 * nonEmbParams + 12 * layers * nHeads * headDim * seqLen;
+  const kvCacheMb = (2 * layers * 16 * nKvHeads * seqLen * headDim * 2) / 1e6;
+  const mhaKvMb = (2 * layers * 16 * nHeads * seqLen * headDim * 2) / 1e6;
+
+  const embPct = (embParams / totalParams) * 100;
+  const attnPct = ((layers * attnPerLayer) / totalParams) * 100;
+  const mlpPct = ((layers * mlpPerLayer) / totalParams) * 100;
+
+  return (
+    <WidgetShell
+      title="ModelConfig sizer & KV-cache calculator"
+      subtitle="Adjust dimensions to inspect parameter share, GQA KV-cache reduction, and 6ND FLOPs per token."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Layers (n_layers)"
+          value={layers}
+          display={String(layers)}
+          min={4}
+          max={32}
+          step={2}
+          onChange={setLayers}
+        />
+        <ControlSlider
+          label="Width (d_model)"
+          value={dModel}
+          display={`${dModel} (${nHeads} Q heads, d_ff=${dFf})`}
+          min={256}
+          max={2048}
+          step={128}
+          onChange={setDModel}
+        />
+        <ControlSlider
+          label="GQA Compression (Q:KV ratio)"
+          value={kvRatio}
+          display={`${kvRatio}:1 (${nKvHeads} KV heads)`}
+          min={1}
+          max={4}
+          step={1}
+          onChange={setKvRatio}
+        />
+        <ControlSlider
+          label="Context Length (seq_len)"
+          value={seqLen}
+          display={`${seqLen} tokens`}
+          min={512}
+          max={8192}
+          step={512}
+          onChange={setSeqLen}
+        />
+      </div>
+
+      <div className="mb-4 flex items-center justify-between text-[12px]">
+        <span className="text-muted-foreground">
+          Aspect ratio <code className="font-mono text-foreground">d_model / n_layers</code> ={" "}
+          <strong className="font-mono text-foreground">{(dModel / layers).toFixed(0)}</strong>{" "}
+          (sweet spot: 64–128)
+        </span>
+        <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+          <span>Tie embeddings</span>
+          <Switch checked={tied} onCheckedChange={setTied} />
+        </label>
+      </div>
+
+      {/* Parameter distribution bar */}
+      <div className="space-y-1.5">
+        <div className="flex h-3 w-full overflow-hidden rounded-full bg-secondary">
+          <div style={{ width: `${embPct}%` }} className="bg-warn" title="Embeddings" />
+          <div style={{ width: `${attnPct}%` }} className="bg-link" title="Attention" />
+          <div style={{ width: `${mlpPct}%` }} className="bg-good" title="SwiGLU MLP" />
+        </div>
+        <div className="flex flex-wrap gap-4 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-warn" />
+            Emb {(embParams / 1e6).toFixed(1)}M ({embPct.toFixed(0)}%)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-link" />
+            Attn {((layers * attnPerLayer) / 1e6).toFixed(1)}M ({attnPct.toFixed(0)}%)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-good" />
+            SwiGLU MLP {((layers * mlpPerLayer) / 1e6).toFixed(1)}M ({mlpPct.toFixed(0)}%)
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+          <div className="text-[10.5px] text-muted-foreground">Total Parameters</div>
+          <div className="mt-0.5 font-mono text-[16px] font-semibold tabular-nums">
+            {(totalParams / 1e6).toFixed(1)}M
+          </div>
+          <div className="font-mono text-[10.5px] text-muted-foreground">
+            BF16 weights: {((totalParams * 2) / 1e6).toFixed(0)} MB
+          </div>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+          <div className="text-[10.5px] text-muted-foreground">KV Cache (B=16, BF16)</div>
+          <div className="mt-0.5 font-mono text-[16px] font-semibold tabular-nums">
+            {kvCacheMb >= 1024 ? `${(kvCacheMb / 1024).toFixed(2)} GB` : `${kvCacheMb.toFixed(0)} MB`}
+          </div>
+          <div className="font-mono text-[10.5px] text-good">
+            {(mhaKvMb / kvCacheMb).toFixed(1)}× smaller vs MHA
+          </div>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+          <div className="text-[10.5px] text-muted-foreground">Train FLOPs / token</div>
+          <div className="mt-0.5 font-mono text-[16px] font-semibold tabular-nums">
+            {(flopsPerTok / 1e9).toFixed(2)} GFLOPs
+          </div>
+          <div className="font-mono text-[10.5px] text-muted-foreground">
+            step-0 loss ≈ {Math.log(vocab).toFixed(2)}
+          </div>
+        </div>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const BASE_LOGITS = [1.4, 0.9, -0.3, 0.4, 1.85, 0.1, -0.6, 0.7];
+
+const StabilityLabWidget = memo(function StabilityLabWidget() {
+  const [layers, setLayers] = useState(24);
+  const [qkScale, setQkScale] = useState(3.2);
+  const [useResidScale, setUseResidScale] = useState(true);
+  const [useQkNorm, setUseQkNorm] = useState(true);
+
+  const { stdCurve, finalStd, unscaledFinalStd } = useMemo(() => {
+    const pts: { layer: number; std: number }[] = [];
+    for (let l = 0; l <= layers; l++) {
+      const varPerBranch = useResidScale ? 1 / (2 * layers) : 1.0;
+      const variance = 1.0 + 2 * l * varPerBranch;
+      pts.push({ layer: l, std: Math.sqrt(variance) });
+    }
+    return {
+      stdCurve: pts,
+      finalStd: pts[pts.length - 1].std,
+      unscaledFinalStd: Math.sqrt(1 + 2 * layers),
+    };
+  }, [layers, useResidScale]);
+
+  const { probs, maxLogit, entropy } = useMemo(() => {
+    // Dot product Q·K scales quadratically with Q/K weight norm unless QK-Norm bounds them
+    const effScale = useQkNorm ? 1.0 : qkScale * qkScale;
+    const scaled = BASE_LOGITS.map((v) => v * effScale);
+    const maxV = Math.max(...scaled);
+    const exps = scaled.map((v) => Math.exp(Math.max(-60, v - maxV)));
+    const sum = exps.reduce((a, b) => a + b, 0);
+    const p = exps.map((e) => e / sum);
+    const ent = -p.reduce((acc, v) => (v > 1e-12 ? acc + v * Math.log(v) : acc), 0);
+    return { probs: p, maxLogit: maxV, entropy: ent };
+  }, [qkScale, useQkNorm]);
+
+  const W = 640;
+  const H = 225;
+  const maxY = Math.max(4, unscaledFinalStd * 1.08);
+  const lx = (l: number) => 38 + (l / layers) * 255;
+  const ly = (s: number) => 188 - (Math.min(s, maxY) / maxY) * 145;
+  const curvePts = stdCurve.map((p) => `${lx(p.layer).toFixed(1)},${ly(p.std).toFixed(1)}`).join(" ");
+
+  const collapsed = entropy < 0.35;
+
+  return (
+    <WidgetShell
+      title="Residual variance & QK-Norm stability"
+      subtitle="Toggle 1/sqrt(2L) init and QK-Norm as depth and Q/K weight scale grow."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Depth (n_layers)"
+          value={layers}
+          display={`${layers} layers (${2 * layers} residual adds)`}
+          min={4}
+          max={64}
+          step={4}
+          onChange={setLayers}
+        />
+        <ControlSlider
+          label="Q/K weight growth scale"
+          value={qkScale}
+          display={`${qkScale.toFixed(1)}×`}
+          min={1.0}
+          max={5.0}
+          step={0.2}
+          onChange={setQkScale}
+        />
+      </div>
+
+      <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[12px]">
+        <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+          <span>Residual 1/√(2L) init</span>
+          <Switch checked={useResidScale} onCheckedChange={setUseResidScale} />
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+          <span>QK-Norm</span>
+          <Switch checked={useQkNorm} onCheckedChange={setUseQkNorm} />
+        </label>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        {/* Left: Residual stream std across depth */}
+        <text x={38} y={20} fill="var(--foreground)" fontSize={11}>
+          Residual std across layers
+        </text>
+        <line x1={38} y1={188} x2={295} y2={188} stroke="var(--border)" />
+        <line
+          x1={38}
+          y1={ly(Math.SQRT2)}
+          x2={295}
+          y2={ly(Math.SQRT2)}
+          stroke="var(--border)"
+          strokeDasharray="3 3"
+        />
+        <polyline
+          fill="none"
+          stroke={useResidScale ? "var(--good)" : "var(--warn)"}
+          strokeWidth={2.4}
+          points={curvePts}
+        />
+        <text x={38} y={208} fill="var(--muted-foreground)" fontSize={10}>
+          layer 0
+        </text>
+        <text x={295} y={208} fill="var(--muted-foreground)" fontSize={10} textAnchor="end">
+          layer {layers} (std {finalStd.toFixed(2)})
+        </text>
+
+        <line x1={325} y1={14} x2={325} y2={212} stroke="var(--border)" />
+
+        {/* Right: Attention softmax weights over 8 tokens */}
+        <text x={352} y={20} fill="var(--foreground)" fontSize={11}>
+          Attention softmax over 8 tokens
+        </text>
+        <line x1={352} y1={188} x2={614} y2={188} stroke="var(--border)" />
+        {probs.map((p, i) => {
+          const barW = 24;
+          const x = 358 + i * 32;
+          const h = Math.max(2, p * 145);
+          return (
+            <g key={i}>
+              <rect
+                x={x}
+                y={188 - h}
+                width={barW}
+                height={h}
+                rx={3}
+                fill={collapsed ? "var(--destructive)" : "var(--c1)"}
+                opacity={0.9}
+              />
+              <text
+                x={x + barW / 2}
+                y={205}
+                fill="var(--muted-foreground)"
+                fontSize={9.5}
+                textAnchor="middle"
+              >
+                t{i}
+              </text>
+            </g>
+          );
+        })}
+        <text
+          x={614}
+          y={20}
+          fill={collapsed ? "var(--destructive)" : "var(--good)"}
+          fontSize={10.5}
+          textAnchor="end"
+        >
+          {collapsed ? "ENTROPY COLLAPSE" : "Bounded"}
+        </text>
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          final std <strong className="text-foreground">{finalStd.toFixed(2)}</strong>
+        </span>
+        <span>
+          max Q·K logit <strong className="text-foreground">{maxLogit.toFixed(1)}</strong>
+        </span>
+        <span>
+          attn entropy{" "}
+          <strong className={collapsed ? "text-destructive" : "text-foreground"}>
+            {entropy.toFixed(2)}
+          </strong>{" "}
+          (max {Math.log(BASE_LOGITS.length).toFixed(2)})
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const GQA_KV_CHOICES = [1, 2, 4, 6, 12];
+
+const RopeGqaWidget = memo(function RopeGqaWidget() {
+  const [posQ, setPosQ] = useState(7);
+  const [posK, setPosK] = useState(4);
+  const [kvIdx, setKvIdx] = useState(2); // 4 KV heads (3:1 GQA on 12 Q heads)
+
+  const nHeads = 12;
+  const nKvHeads = GQA_KV_CHOICES[kvIdx] ?? 4;
+  const ratio = nHeads / nKvHeads;
+
+  // Pair 0 rotates at omega = 0.35 rad/token for clear visual intuition
+  const omega = 0.35;
+  const angQ = posQ * omega;
+  const angK = posK * omega;
+  const relDist = posQ - posK;
+  const dot = Math.cos(angQ - angK);
+
+  const cx = 155;
+  const cy = 114;
+  const r = 74;
+  const qx = cx + Math.cos(-angQ) * r;
+  const qy = cy + Math.sin(-angQ) * r;
+  const kx = cx + Math.cos(-angK) * r;
+  const ky = cy + Math.sin(-angK) * r;
+
+  const shiftBoth = (delta: number) => {
+    const nextQ = Math.max(0, Math.min(24, posQ + delta));
+    const nextK = Math.max(0, Math.min(24, posK + delta));
+    if (nextQ - nextK === relDist) {
+      setPosQ(nextQ);
+      setPosK(nextK);
+    }
+  };
+
+  return (
+    <WidgetShell
+      title="RoPE relative rotation & GQA head sharing"
+      subtitle="Shift both positions together to verify Q·K depends only on (m − n), then slide KV heads."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ControlSlider
+          label="Query position (m)"
+          value={posQ}
+          display={`token ${posQ}`}
+          min={0}
+          max={24}
+          step={1}
+          onChange={setPosQ}
+        />
+        <ControlSlider
+          label="Key position (n)"
+          value={posK}
+          display={`token ${posK}`}
+          min={0}
+          max={24}
+          step={1}
+          onChange={setPosK}
+        />
+        <ControlSlider
+          label="KV heads (12 Q heads)"
+          value={kvIdx}
+          display={`${nKvHeads} KV (${nKvHeads === 12 ? "MHA 1:1" : nKvHeads === 1 ? "MQA 12:1" : `GQA ${ratio}:1`})`}
+          min={0}
+          max={GQA_KV_CHOICES.length - 1}
+          step={1}
+          onChange={setKvIdx}
+        />
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px]">
+        <span className="text-muted-foreground">Shift both tokens together:</span>
+        <button
+          type="button"
+          onClick={() => shiftBoth(-3)}
+          className="rounded border border-border bg-card px-2 py-0.5 font-mono text-[11.5px] text-foreground transition-colors hover:bg-secondary"
+        >
+          m−3, n−3
+        </button>
+        <button
+          type="button"
+          onClick={() => shiftBoth(3)}
+          className="rounded border border-border bg-card px-2 py-0.5 font-mono text-[11.5px] text-foreground transition-colors hover:bg-secondary"
+        >
+          m+3, n+3
+        </button>
+        <span className="font-mono text-[11.5px] text-muted-foreground">
+          (m − n = <strong className="text-foreground">{relDist}</strong> stays fixed → dot product stays{" "}
+          <strong className="text-good">{dot.toFixed(3)}</strong>)
+        </span>
+      </div>
+
+      <svg
+        viewBox="0 0 640 225"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        {/* Left: RoPE 2D rotation plane */}
+        <text x={20} y={20} fill="var(--foreground)" fontSize={11}>
+          RoPE 2D pair (angle = pos · ω)
+        </text>
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="var(--border)" strokeDasharray="3 3" />
+        <line x1={cx - r - 10} y1={cy} x2={cx + r + 10} y2={cy} stroke="var(--border)" />
+        <line x1={cx} y1={cy - r - 10} x2={cx} y2={cy + r + 10} stroke="var(--border)" />
+
+        <line x1={cx} y1={cy} x2={qx} y2={qy} stroke="var(--c1)" strokeWidth={2.5} />
+        <circle cx={qx} cy={qy} r={4.5} fill="var(--c1)" />
+        <text x={qx + (qx >= cx ? 8 : -28)} y={qy + 4} fill="var(--c1)" fontSize={10.5}>
+          Q(m={posQ})
+        </text>
+
+        <line x1={cx} y1={cy} x2={kx} y2={ky} stroke="var(--good)" strokeWidth={2.5} />
+        <circle cx={kx} cy={ky} r={4.5} fill="var(--good)" />
+        <text x={kx + (kx >= cx ? 8 : -28)} y={ky + 4} fill="var(--good)" fontSize={10.5}>
+          K(n={posK})
+        </text>
+
+        <text x={cx} y={212} fill="var(--muted-foreground)" fontSize={10.5} textAnchor="middle">
+          Q · K = cos(({relDist}) · ω) = {dot.toFixed(3)}
+        </text>
+
+        <line x1={312} y1={14} x2={312} y2={212} stroke="var(--border)" />
+
+        {/* Right: GQA 12 Q heads -> nKvHeads KV heads */}
+        <text x={334} y={20} fill="var(--foreground)" fontSize={11}>
+          GQA routing (12 Q → {nKvHeads} KV heads)
+        </text>
+        {Array.from({ length: nHeads }, (_, q) => {
+          const kv = Math.floor(q / ratio);
+          const qxPos = 342 + q * 24;
+          const kvSpan = 264;
+          const kvxPos =
+            nKvHeads === 1
+              ? 342 + kvSpan / 2
+              : 342 + (kv / (nKvHeads - 1)) * kvSpan;
+          return (
+            <g key={q}>
+              <line
+                x1={qxPos}
+                y1={64}
+                x2={kvxPos}
+                y2={150}
+                stroke="var(--border)"
+                strokeWidth={1.3}
+              />
+              <rect
+                x={qxPos - 8}
+                y={46}
+                width={16}
+                height={18}
+                rx={3}
+                fill="var(--secondary)"
+                stroke="var(--c1)"
+                strokeWidth={1.2}
+              />
+              <text x={qxPos} y={58} fill="var(--foreground)" fontSize={8.5} textAnchor="middle">
+                {q}
+              </text>
+            </g>
+          );
+        })}
+        {Array.from({ length: nKvHeads }, (_, kv) => {
+          const kvSpan = 264;
+          const kvxPos =
+            nKvHeads === 1
+              ? 342 + kvSpan / 2
+              : 342 + (kv / (nKvHeads - 1)) * kvSpan;
+          return (
+            <g key={kv}>
+              <rect
+                x={kvxPos - 10}
+                y={150}
+                width={20}
+                height={20}
+                rx={4}
+                fill="var(--good)"
+                opacity={0.9}
+              />
+              <text x={kvxPos} y={163} fill="var(--background)" fontSize={9} textAnchor="middle">
+                K{kv}
+              </text>
+            </g>
+          );
+        })}
+        <text x={474} y={208} fill="var(--muted-foreground)" fontSize={10.5} textAnchor="middle">
+          KV cache is {ratio}× smaller than MHA ({nKvHeads === 12 ? "100%" : `${Math.round((100 / ratio))}%`} of MHA memory)
+        </text>
+      </svg>
+    </WidgetShell>
+  );
+});
+
+const WIDGETS: Record<string, React.ComponentType> = {
+  "loss-bowl": LossBowlWidget,
+  "linear-fit": LinearFitWidget,
+  "cross-entropy": CrossEntropyWidget,
+  "model-sizer": ModelSizerWidget,
+  "stability-lab": StabilityLabWidget,
+  "rope-gqa": RopeGqaWidget,
+};
+
+export function LessonWidget({ name }: { name: string }) {
+  const key = name.trim().toLowerCase();
+  const Comp = WIDGETS[key];
+  if (!Comp) {
+    return (
+      <div className={cn("my-4 rounded-lg border border-dashed border-border p-4 font-mono text-xs text-muted-foreground")}>
+        Unknown widget: {key}
+      </div>
+    );
+  }
+  return <Comp />;
+}

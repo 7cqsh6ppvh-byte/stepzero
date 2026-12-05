@@ -1,0 +1,146 @@
+![StepZero: learn how LLMs are trained by training small ones on your own GPU](./assets/banner.png)
+
+StepZero is a small PyTorch codebase (a modern decoder-only Transformer, a pretraining
+script, and two optimizers), a local dashboard for watching runs, and a set of lessons
+that walk through the code. It's meant to be worked through with a coding agent:
+[`AGENTS.md`](./AGENTS.md) tells the agent how to set up your machine and how to teach.
+
+![Two pretraining runs compared in the StepZero dashboard](./assets/metrics-preview.png)
+
+<sub>Comparing an AdamW and a Muon run. The data shown is from `scripts/seed_demo.py`.</sub>
+
+## Who it's for
+
+Anyone who wants to understand how LLMs actually learn and behave beyond blog-post level—
+students, builders, researchers, engineers, or curious tinkerers—and who learns best by
+changing one thing and watching what happens. You don't need an ML background. Lessons
+define each term the first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md)
+collects them.
+
+## What's in the repo
+
+| Path | What it is |
+| --- | --- |
+| `lab/model.py` | Decoder-only Transformer: RMSNorm, QK-Norm, RoPE, SwiGLU, grouped-query attention, KV cache |
+| `lab/optim.py` | AdamW, and Muon for the 2-D weight matrices |
+| `lab/monitor.py` | Run logger that appends JSONL under `runs/<id>/`. No dependencies |
+| `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
+| `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
+| `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
+| `tests/test_model.py` | Checks causality, RoPE, KV-cache equivalence, and loss masking |
+| `dashboard/` | Bun + React app: metrics, samples, logs, config diffs, and the lessons |
+| `docs/` | Lessons and the glossary |
+
+## Getting started
+
+**With an agent.** Open the repo in Claude Code, Codex, Cursor, [Otis](https://github.com/TrianglLabs/otis), or any agent that
+reads `AGENTS.md`, and ask it to set up StepZero and start Lesson 00. It checks your
+hardware, installs PyTorch, benchmarks the GPU, runs the tests, and starts the dashboard.
+
+**By hand.**
+
+```bash
+git clone https://github.com/petrenk0n/stepzero.git
+cd stepzero
+
+# Python and PyTorch. RTX 50-series cards need CUDA 12.8+ wheels.
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install torch numpy tiktoken datasets pytest
+
+# Run the tests, then measure your GPU
+PYTHONPATH=. pytest tests/test_model.py
+PYTHONPATH=. python scripts/bench_gpu.py
+
+# Build and start the dashboard
+cd dashboard && bun install && bun run build && HOST=127.0.0.1 bun run start
+```
+
+Open http://localhost:8080. To explore the dashboard before you've trained anything, run
+`python scripts/seed_demo.py` from the repo root. It writes a few example runs with
+made-up data.
+
+## Your first experiment
+
+Train the same model twice, changing only the optimizer:
+
+```bash
+PYTHONPATH=. python scripts/train_m1.py --preset small --name m1-adamw --optim adamw --steps 200
+PYTHONPATH=. python scripts/train_m1.py --preset small --name m1-muon  --optim muon  --steps 200
+```
+
+Both runs use the same data and seed. Select them in the sidebar to overlay their loss,
+gradient norm, throughput, and memory, and open the Config tab to confirm the optimizer
+is the only difference.
+
+Pick the preset that fits your GPU:
+
+| Preset | Parameters | Hardware |
+| --- | --- | --- |
+| `tiny` | ~25M | Laptops, Apple Silicon, 8–16 GB GPUs |
+| `small` | ~114M | 24–32 GB GPUs (RTX 3090, 4090, 5090) |
+| `medium` | ~310M | 32–80 GB GPUs |
+
+Pass `--peak-tflops` with the number from `bench_gpu.py` so MFU is measured against
+your own hardware.
+
+## Logging from your own scripts
+
+Any PyTorch script can write runs the dashboard will pick up:
+
+```python
+from lab import Monitor
+
+with Monitor("my-run", config={"lr": 3e-4}) as mon:
+    mon.log(step=100, tokens=6_553_600, metrics={"loss": 3.42, "tok_per_sec": 202_000})
+    mon.log_sample(step=100, prompt="The transformer", completion=" uses attention.")
+    mon.log_text("step 100: checkpoint saved")
+```
+
+Each run writes `run.json`, `config.json`, `metrics.jsonl`, `samples.jsonl`, and
+`train.log` to `runs/<id>/`. The dashboard streams new lines as they arrive.
+
+## Lessons
+
+Lessons open in the dashboard's Labs tab with in-browser diagrams and plots alongside
+runnable experiment cards. You can launch built-in scripts directly from the lesson cards
+or the **+ New** button in the Runs sidebar, or run the same commands from your terminal
+or coding agent. Everything streams into Metrics, Rollouts, and Logs.
+
+![The loss-bowl widget from Lesson 00 in the Labs tab](./assets/labs-preview.png)
+
+Available now:
+
+- **00 · How a model learns.** Loss, gradients, and learning rate, with interactive plots.
+- **01 · Sizing a model and the forward pass.** Where the parameters go, and a KV-cache
+  calculator.
+- **02 · Training stability.** Pre-Norm, RMSNorm fp32 upcasting, `1/sqrt(2L)` init, and
+  QK-Norm with a high-LR ablation.
+- **03 · Modern attention.** RoPE relative rotations, Grouped-Query Attention, and Flash
+  SDPA with a GQA vs MHA ablation.
+
+Coming next, in order: inference and the KV cache, what happens in one training step
+(BF16, gradient accumulation, `torch.compile`), and optimizers and learning-rate schedules.
+
+Later: mixture-of-experts and MLA, PPO on fast RL environments, SFT, LoRA, DPO, RL with
+verifiable rewards (GRPO), and multi-GPU training with DDP and FSDP.
+
+## Security
+
+The dashboard has no authentication. Its runner only executes allowlisted scripts from
+`scripts/` with validated arguments (no arbitrary shell execution), one job at a time.
+Set `READ_ONLY=1` to disable launching jobs from the UI, and `STEPZERO_PYTHON` if your
+PyTorch environment lives outside `.venv/`. Bind the server to `127.0.0.1`, or to a
+private address such as a Tailscale IP when it runs on a remote GPU box. Don't expose it
+to the internet.
+
+## Credits
+
+StepZero takes its approach from Sebastian Raschka's
+*Build a Large Language Model (From Scratch)* and Andrej Karpathy's
+[nanochat](https://github.com/karpathy/nanochat). nanochat is a compact reference for
+running the whole pipeline. StepZero moves slower and explains more, and it's built
+around lessons and a dashboard rather than the smallest possible codebase.
+
+## License
+
+[MIT](./LICENSE)

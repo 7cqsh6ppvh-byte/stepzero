@@ -1,0 +1,19 @@
+[project]
+name = "stepzero"
+version = "0.1.0"
+description = "StepZero — an agentic-first, visual local LLM training lab."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "tiktoken",
+    "datasets",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+wandb = ["wandb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,44 @@
+# LLM Engineering Glossary
+
+Plain-English definitions of every term and acronym we use in `StepZero`. Updated as we go.
+
+---
+
+## Shapes & Tensor Notation
+
+- **`(B, T, D)`** — The standard 3D tensor flowing through a Transformer: **B** = batch size (parallel sequences), **T** = sequence length / time (tokens per sequence), **D** = model embedding width (`d_model`).
+- **`(B, H, T, head_dim)`** — The 4D tensor inside attention after splitting `D` into `H` parallel attention heads (`H * head_dim = D`). Putting `(T, head_dim)` last lets PyTorch run `Q @ K.T` across all batches and heads in one batched GPU op.
+- **Residual Stream** — The main `(B, T, D)` highway passing from layer 0 to the final layer. Every attention block and MLP block reads from it and *adds* its update back (`x = x + block(norm(x))`).
+
+## Modern Transformer Architecture
+
+- **RMSNorm (Root Mean Square Normalization)** — Simplified LayerNorm that skips mean-subtraction and bias: divides by `sqrt(mean(x²) + eps)` and scales by a learned weight. Same stability, less work.
+- **`rsqrt`** — Reciprocal square root (`1 / sqrt(x)`). A single fast GPU instruction, faster than computing `sqrt` and then dividing.
+- **QK-Norm** — Applying RMSNorm to `Q` and `K` right before attention. Prevents attention dot products (`Q @ K.T`) from exploding mid-training and eliminates most loss spikes.
+- **RoPE (Rotary Positional Embeddings)** — Encodes token position by rotating `Q` and `K` vectors in 2D pairs by an angle proportional to token position. Because rotation angles subtract in a dot product, `Q_m · K_n` depends only on the **relative distance** `(m - n)`.
+- **GQA (Grouped-Query Attention)** — Uses fewer Key/Value heads than Query heads (e.g. 12 Q heads sharing 4 KV heads). Preserves quality while shrinking the inference KV cache by `n_heads / n_kv_heads` (3× in our model).
+- **Flash SDPA (`F.scaled_dot_product_attention`)** — PyTorch's fused attention op. Computes exact attention in fast on-chip SRAM without ever writing the huge `(T, T)` attention matrix to slow GPU VRAM.
+- **SwiGLU** — Modern 3-matrix gated MLP (`down(silu(gate(x)) * up(x))`). Replaces the original Transformer's 2-matrix ReLU/GELU FFN and consistently yields better loss per FLOP.
+- **Tied Embeddings** — Sharing the exact same weight matrix between the input token embedding (`tok_emb`) and output projection (`lm_head`), saving tens of millions of parameters on small models.
+- **Residual Init Scaling (`1 / sqrt(2L)`)** — Scaling the output projection weights of each attention and MLP layer by `1 / sqrt(2 * n_layers)` at initialization so adding `2L` branches doesn't explode variance on step 1.
+
+## Inference Mechanics
+
+- **KV Cache** — Storing previously computed `K` and `V` tensors during autoregressive generation so each new token only computes its own `q, k, v` instead of reprocessing the whole prompt.
+- **Prefill vs Decode** — **Prefill** processes the entire input prompt in parallel (big matrix multiplies → **compute-bound**). **Decode** generates 1 token at a time (tiny matrix-vector ops reading all weights + KV cache → **memory-bandwidth-bound**).
+- **Top-p (Nucleus) Sampling** — Sorting next-token probabilities and sampling only from the smallest set of tokens whose cumulative probability exceeds `p` (e.g. `0.9`), cutting off low-probability junk tokens.
+
+## Training, Optimization & Diagnostics
+
+- **BF16 (BFloat16)** — 16-bit floating-point format with the same exponent range as FP32 (so it rarely overflows like FP16) but fewer precision bits. Standard dtype for modern GPU training.
+- **`torch.compile`** — PyTorch's JIT compiler (Inductor + Triton) that fuses small elementwise/norm ops into fewer GPU kernels, dramatically boosting throughput and MFU.
+- **Gradient Accumulation (`grad_accum`)** — Running `K` smaller micro-batches, summing their gradients, and taking 1 optimizer step. Simulates a `K×` larger batch size without needing `K×` more VRAM.
+- **Gradient Clipping (`grad_clip`)** — Scaling down all gradients if their global L2 norm (`grad_norm`) exceeds a threshold (e.g. `1.0`), protecting weights from a single bad batch.
+- **Loss Masking (`ignore_index = -100`)** — Marking prompt or tool-output target positions as `-100` so cross-entropy computes zero loss and zero gradient on tokens the model didn't generate.
+- **WSD (Warmup-Stable-Decay)** — Modern learning rate schedule: ramp up linearly, hold flat at peak LR for most of training, then decay sharply over the final 10–20% (lets you pause/continue runs without re-picking a cosine horizon).
+- **AdamW** — Standard optimizer tracking per-weight momentum and squared-gradient variance, with decoupled weight decay.
+- **Muon** — Optimizer for 2D hidden weight matrices that orthogonalizes each matrix's Nesterov momentum update via 5 fast BF16 Newton-Schulz iterations, spreading learning evenly across directions.
+- **Ablation** — A controlled experiment where you change **one** variable (e.g., `AdamW → Muon` or `qk_norm: False → True`) while holding everything else fixed, then compare curves side by side.
+- **FLOPs & `6ND`** — Floating-point operations. Dense training takes ~`2N` FLOPs forward + `4N` backward = **`6N` FLOPs per token** (plus `12 * L * H * head_dim * T` for attention).
+- **MFU (Model FLOPs Utilization)** — `(Actual training FLOPs/sec) / (Hardware peak BF16 FLOPs/sec)`. Measures how efficiently your code uses the GPU; 35–55% on a single GPU is strong.
+- **Perplexity (`exp(loss)`)** — Intuitive reading of cross-entropy loss: a loss of `3.0` means perplexity `e^3 ≈ 20`, roughly as uncertain as guessing uniformly among 20 likely next tokens.
