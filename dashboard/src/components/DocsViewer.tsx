@@ -17,7 +17,7 @@ import remarkGfm from "remark-gfm";
 import { LessonRunner } from "@/components/LessonRunner";
 import { LessonWidget } from "@/components/LessonWidgets";
 import type { DocEntry } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 interface DocsViewerProps {
   docs: DocEntry[];
@@ -125,27 +125,6 @@ const CODE_LABELS: Record<string, { label: string; isShell: boolean }> = {
   python: { label: "Python · reference", isShell: false },
   py: { label: "Python · reference", isShell: false },
 };
-
-async function copyText(text: string): Promise<boolean> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback for non-HTTPS origins (e.g. Tailscale HTTP)
-    }
-  }
-  const el = document.createElement("textarea");
-  el.value = text;
-  el.setAttribute("readonly", "");
-  el.style.position = "fixed";
-  el.style.opacity = "0";
-  document.body.appendChild(el);
-  el.select();
-  const ok = document.execCommand("copy");
-  document.body.removeChild(el);
-  return ok;
-}
 
 const CodeBlock = memo(function CodeBlock({
   lang,
@@ -494,63 +473,39 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
               aria-label="Lessons and reference"
               className="absolute left-0 z-30 mt-1.5 w-full min-w-[320px] max-w-[420px] overflow-hidden rounded-lg border border-border bg-popover py-1.5 shadow-xl"
             >
-              {lessonDocs.length > 0 && (
-                <div>
-                  <div className="px-3 py-1 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Lessons
+              {[
+                { label: "Lessons", items: lessonDocs },
+                { label: "Reference", items: referenceDocs },
+              ]
+                .filter((g) => g.items.length > 0)
+                .map((group, idx) => (
+                  <div key={group.label} className={cn(idx > 0 && "mt-1 border-t border-border pt-1")}>
+                    <div className="px-3 py-1 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                      {group.label}
+                    </div>
+                    {group.items.map((doc) => {
+                      const active = doc.id === activeDoc?.id;
+                      return (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => selectDoc(doc.id, true)}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-[13px] transition-colors",
+                            active
+                              ? "bg-secondary font-medium text-foreground"
+                              : "text-foreground/85 hover:bg-accent/70 hover:text-foreground",
+                          )}
+                        >
+                          <span className="truncate">{doc.title}</span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
+                        </button>
+                      );
+                    })}
                   </div>
-                  {lessonDocs.map((doc) => {
-                    const active = doc.id === activeDoc?.id;
-                    return (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        onClick={() => selectDoc(doc.id, true)}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-[13px] transition-colors",
-                          active
-                            ? "bg-secondary font-medium text-foreground"
-                            : "text-foreground/85 hover:bg-accent/70 hover:text-foreground",
-                        )}
-                      >
-                        <span className="truncate">{doc.title}</span>
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {referenceDocs.length > 0 && (
-                <div className={cn(lessonDocs.length > 0 && "mt-1 border-t border-border pt-1")}>
-                  <div className="px-3 py-1 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    Reference
-                  </div>
-                  {referenceDocs.map((doc) => {
-                    const active = doc.id === activeDoc?.id;
-                    return (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        onClick={() => selectDoc(doc.id, true)}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-[13px] transition-colors",
-                          active
-                            ? "bg-secondary font-medium text-foreground"
-                            : "text-foreground/85 hover:bg-accent/70 hover:text-foreground",
-                        )}
-                      >
-                        <span className="truncate">{doc.title}</span>
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                ))}
             </div>
           )}
         </div>

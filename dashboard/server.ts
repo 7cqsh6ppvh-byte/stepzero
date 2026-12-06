@@ -267,7 +267,6 @@ async function queryGpu(): Promise<GpuStatus> {
 }
 
 const PRESET_HEADS: Record<string, number> = { tiny: 6, small: 12, medium: 16 };
-const ALLOWED_PRESETS = new Set(Object.keys(PRESET_HEADS));
 const ALLOWED_OPTIMS = new Set(["adamw", "muon"]);
 const ALLOWED_SCHEDULES = new Set(["wsd", "cosine"]);
 const ALLOWED_DATASETS = new Set(["fineweb-edu", "tinystories"]);
@@ -283,8 +282,64 @@ interface ManagedJob {
 }
 
 const jobHistory: ManagedJob[] = [];
-const jobSubscribers = new Set<(snap: JobsSnapshot) => void>();
+const sseEncoder = new TextEncoder();
+const sseClients = new Set<(chunk: Uint8Array) => boolean>();
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollInFlight = false;
+let lastGpu: GpuStatus | null = null;
+let lastFp = runsFingerprint();
 let jobNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function encodeSse(event: string, payload: unknown): Uint8Array {
+  return sseEncoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+}
+
+function broadcastSse(event: string, payload: unknown): void {
+  if (sseClients.size === 0) return;
+  const chunk = encodeSse(event, payload);
+  for (const send of sseClients) {
+    if (!send(chunk)) sseClients.delete(send);
+  }
+  if (sseClients.size === 0 && pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+async function getGpuCached(): Promise<GpuStatus> {
+  if (lastGpu && Date.now() - lastGpu.ts < 1800) return lastGpu;
+  lastGpu = await queryGpu();
+  return lastGpu;
+}
+
+function ensurePoller(): void {
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    if (sseClients.size === 0) {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = null;
+      return;
+    }
+    if (pollInFlight) return;
+    pollInFlight = true;
+    try {
+      lastGpu = await queryGpu();
+      broadcastSse("gpu", lastGpu);
+      const fp = runsFingerprint();
+      if (fp !== lastFp) {
+        lastFp = fp;
+        const active = getActiveJob();
+        if (active && active.record.kind === "train_m1" && !active.record.runId) {
+          detectJobRunId(active);
+          notifyJobSubscribers(true);
+        }
+        broadcastSse("runs", { fingerprint: fp, ts: Date.now() });
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  }, 2000);
+}
 
 function resolvePython(): string {
   const candidates = [
@@ -304,10 +359,9 @@ function getActiveJob(): ManagedJob | null {
 }
 
 function getJobsSnapshot(): JobsSnapshot {
-  const active = getActiveJob();
   return {
     readOnly: READ_ONLY,
-    activeJobId: active?.record.id ?? null,
+    activeJobId: getActiveJob()?.record.id ?? null,
     jobs: jobHistory.map((j) => j.record),
   };
 }
@@ -315,17 +369,14 @@ function getJobsSnapshot(): JobsSnapshot {
 function notifyJobSubscribers(immediate = false): void {
   const flush = () => {
     jobNotifyTimer = null;
-    const snap = getJobsSnapshot();
-    for (const fn of jobSubscribers) fn(snap);
+    broadcastSse("jobs", getJobsSnapshot());
   };
   if (immediate) {
     if (jobNotifyTimer) clearTimeout(jobNotifyTimer);
     flush();
     return;
   }
-  if (!jobNotifyTimer) {
-    jobNotifyTimer = setTimeout(flush, 200);
-  }
+  if (!jobNotifyTimer) jobNotifyTimer = setTimeout(flush, 200);
 }
 
 function appendJobLine(job: ManagedJob, line: string): void {
@@ -342,18 +393,11 @@ function appendJobLine(job: ManagedJob, line: string): void {
 }
 
 function detectJobRunId(job: ManagedJob): void {
-  for (const dir of listRunDirs()) {
-    if (!job.preRunDirs.has(dir)) {
-      job.record.runId = dir;
-      return;
-    }
-  }
+  const created = listRunDirs().find((dir) => !job.preRunDirs.has(dir));
+  if (created) job.record.runId = created;
 }
 
-async function pumpStream(
-  stream: ReadableStream<Uint8Array>,
-  job: ManagedJob,
-): Promise<void> {
+async function pumpStream(stream: ReadableStream<Uint8Array>, job: ManagedJob): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buf = "";
@@ -372,6 +416,21 @@ async function pumpStream(
   }
 }
 
+const SIMPLE_SCRIPTS: Record<
+  Exclude<JobKind, "train_m1">,
+  { script: string; label: string; usesPreset: boolean }
+> = {
+  verify_model: { script: "scripts/verify_model.py", label: "Verify model", usesPreset: true },
+  bench_kv_cache: { script: "scripts/bench_kv_cache.py", label: "Benchmark KV cache", usesPreset: true },
+  bench_gpu: { script: "scripts/bench_gpu.py", label: "Benchmark GPU", usesPreset: false },
+};
+
+function requirePreset(raw: unknown, fallback: string): string {
+  const preset = typeof raw === "string" ? raw : fallback;
+  if (!(preset in PRESET_HEADS)) throw new Error(`Invalid preset: ${preset}`);
+  return preset;
+}
+
 function buildJobSpec(body: Record<string, unknown>): {
   kind: JobKind;
   argv: string[];
@@ -379,114 +438,83 @@ function buildJobSpec(body: Record<string, unknown>): {
   label: string;
   runName: string | null;
 } {
-  const kind = body.kind;
-  if (kind === "verify_model") {
-    const preset = typeof body.preset === "string" ? body.preset : "small";
-    if (!ALLOWED_PRESETS.has(preset)) throw new Error(`Invalid preset: ${preset}`);
-    const argv = ["scripts/verify_model.py", "--preset", preset];
+  const kind = body.kind as JobKind;
+  if (kind in SIMPLE_SCRIPTS) {
+    const info = SIMPLE_SCRIPTS[kind as Exclude<JobKind, "train_m1">];
+    const preset = info.usesPreset ? requirePreset(body.preset, "small") : null;
+    const argv = preset ? [info.script, "--preset", preset] : [info.script];
     return {
       kind,
       argv,
       command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `Verify model (${preset})`,
+      label: preset ? `${info.label} (${preset})` : info.label,
       runName: null,
     };
   }
 
-  if (kind === "bench_gpu") {
-    const argv = ["scripts/bench_gpu.py"];
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: "Benchmark GPU",
-      runName: null,
-    };
+  if (kind !== "train_m1") throw new Error("Unknown job kind");
+
+  const preset = requirePreset(body.preset, "tiny");
+  const optim = typeof body.optim === "string" ? body.optim : "adamw";
+  if (!ALLOWED_OPTIMS.has(optim)) throw new Error(`Invalid optimizer: ${optim}`);
+
+  const steps = Number(body.steps ?? 100);
+  if (!Number.isInteger(steps) || steps < 10 || steps > 5000) {
+    throw new Error("Steps must be an integer between 10 and 5000");
   }
 
-  if (kind === "bench_kv_cache") {
-    const preset = typeof body.preset === "string" ? body.preset : "small";
-    if (!ALLOWED_PRESETS.has(preset)) throw new Error(`Invalid preset: ${preset}`);
-    const argv = ["scripts/bench_kv_cache.py", "--preset", preset];
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `Benchmark KV cache (${preset})`,
-      runName: null,
-    };
+  const dataset = typeof body.dataset === "string" ? body.dataset : "fineweb-edu";
+  if (!ALLOWED_DATASETS.has(dataset)) throw new Error(`Invalid dataset: ${dataset}`);
+
+  const schedule = typeof body.schedule === "string" ? body.schedule : "wsd";
+  if (!ALLOWED_SCHEDULES.has(schedule)) throw new Error(`Invalid schedule: ${schedule}`);
+
+  const runName = (typeof body.name === "string" ? body.name.trim() : "") || `m1-${preset}-${optim}`;
+  if (!RUN_NAME_RE.test(runName)) {
+    throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
   }
 
-  if (kind === "train_m1") {
-    const preset = typeof body.preset === "string" ? body.preset : "tiny";
-    if (!ALLOWED_PRESETS.has(preset)) throw new Error(`Invalid preset: ${preset}`);
+  const argv = [
+    "scripts/train_m1.py",
+    "--preset",
+    preset,
+    "--name",
+    runName,
+    "--optim",
+    optim,
+    "--steps",
+    String(steps),
+  ];
 
-    const optim = typeof body.optim === "string" ? body.optim : "adamw";
-    if (!ALLOWED_OPTIMS.has(optim)) throw new Error(`Invalid optimizer: ${optim}`);
+  if (dataset !== "fineweb-edu") argv.push("--dataset", dataset);
+  if (schedule !== "wsd") argv.push("--schedule", schedule);
 
-    const steps = Number(body.steps ?? 100);
-    if (!Number.isInteger(steps) || steps < 10 || steps > 5000) {
-      throw new Error("Steps must be an integer between 10 and 5000");
+  if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
+    const lr = Number(body.lr);
+    if (!Number.isFinite(lr) || lr < 1e-6 || lr > 1.0) {
+      throw new Error("Learning rate must be between 1e-6 and 1.0");
     }
-
-    const dataset = typeof body.dataset === "string" ? body.dataset : "fineweb-edu";
-    if (!ALLOWED_DATASETS.has(dataset)) throw new Error(`Invalid dataset: ${dataset}`);
-
-    const schedule = typeof body.schedule === "string" ? body.schedule : "wsd";
-    if (!ALLOWED_SCHEDULES.has(schedule)) throw new Error(`Invalid schedule: ${schedule}`);
-
-    const rawName = typeof body.name === "string" ? body.name.trim() : "";
-    const runName = rawName || `m1-${preset}-${optim}`;
-    if (!RUN_NAME_RE.test(runName)) {
-      throw new Error("Run name must start with a letter/digit and use only letters, digits, ., _, -");
-    }
-
-    const argv = [
-      "scripts/train_m1.py",
-      "--preset",
-      preset,
-      "--name",
-      runName,
-      "--optim",
-      optim,
-      "--steps",
-      String(steps),
-    ];
-
-    if (dataset !== "fineweb-edu") argv.push("--dataset", dataset);
-    if (schedule !== "wsd") argv.push("--schedule", schedule);
-
-    if (body.lr !== undefined && body.lr !== null && body.lr !== "") {
-      const lr = Number(body.lr);
-      if (!Number.isFinite(lr) || lr < 1e-6 || lr > 1.0) {
-        throw new Error("Learning rate must be between 1e-6 and 1.0");
-      }
-      argv.push("--lr", String(lr));
-    }
-
-    if (body.qk_norm === false) {
-      argv.push("--no-qk-norm");
-    }
-
-    if (body.n_kv_heads !== undefined && body.n_kv_heads !== null && body.n_kv_heads !== "") {
-      const kv = Number(body.n_kv_heads);
-      const heads = PRESET_HEADS[preset];
-      if (!Number.isInteger(kv) || kv < 1 || kv > heads || heads % kv !== 0) {
-        throw new Error(`n_kv_heads must evenly divide ${heads} for preset ${preset}`);
-      }
-      argv.push("--n-kv-heads", String(kv));
-    }
-
-    return {
-      kind,
-      argv,
-      command: `PYTHONPATH=. python ${argv.join(" ")}`,
-      label: `Train ${runName}`,
-      runName,
-    };
+    argv.push("--lr", String(lr));
   }
 
-  throw new Error("Unknown job kind");
+  if (body.qk_norm === false) argv.push("--no-qk-norm");
+
+  if (body.n_kv_heads !== undefined && body.n_kv_heads !== null && body.n_kv_heads !== "") {
+    const kv = Number(body.n_kv_heads);
+    const heads = PRESET_HEADS[preset];
+    if (!Number.isInteger(kv) || kv < 1 || kv > heads || heads % kv !== 0) {
+      throw new Error(`n_kv_heads must evenly divide ${heads} for preset ${preset}`);
+    }
+    argv.push("--n-kv-heads", String(kv));
+  }
+
+  return {
+    kind,
+    argv,
+    command: `PYTHONPATH=. python ${argv.join(" ")}`,
+    label: `Train ${runName}`,
+    runName,
+  };
 }
 
 function startJob(body: Record<string, unknown>): JobRecord {
@@ -494,7 +522,6 @@ function startJob(body: Record<string, unknown>): JobRecord {
     throw Object.assign(new Error("Another job is already running. Stop it first."), { status: 409 });
   }
   const spec = buildJobSpec(body);
-  const pythonBin = resolvePython();
   const id = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const preRunDirs = new Set(listRunDirs());
 
@@ -512,13 +539,9 @@ function startJob(body: Record<string, unknown>): JobRecord {
     output: [],
   };
 
-  const proc = Bun.spawn([pythonBin, ...spec.argv], {
+  const proc = Bun.spawn([resolvePython(), ...spec.argv], {
     cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      PYTHONPATH: REPO_ROOT,
-      PYTHONUNBUFFERED: "1",
-    },
+    env: { ...process.env, PYTHONPATH: REPO_ROOT, PYTHONUNBUFFERED: "1" },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -526,31 +549,12 @@ function startJob(body: Record<string, unknown>): JobRecord {
   const managed: ManagedJob = { record, proc, stopped: false, preRunDirs };
   jobHistory.unshift(managed);
   if (jobHistory.length > MAX_JOB_HISTORY) jobHistory.pop();
-
   notifyJobSubscribers(true);
-
-  const runProbe =
-    spec.kind === "train_m1"
-      ? setInterval(() => {
-          if (managed.record.status !== "running" || managed.record.runId) {
-            clearInterval(runProbe);
-            return;
-          }
-          detectJobRunId(managed);
-          if (managed.record.runId) {
-            clearInterval(runProbe);
-            notifyJobSubscribers(true);
-          }
-        }, 400)
-      : null;
 
   Promise.all([pumpStream(proc.stdout, managed), pumpStream(proc.stderr, managed)])
     .then(() => proc.exited)
     .then((code) => {
-      if (runProbe) clearInterval(runProbe);
-      if (managed.record.kind === "train_m1" && !managed.record.runId) {
-        detectJobRunId(managed);
-      }
+      if (managed.record.kind === "train_m1" && !managed.record.runId) detectJobRunId(managed);
       managed.proc = null;
       managed.record.exitCode = code;
       managed.record.endedAt = new Date().toISOString();
@@ -558,7 +562,6 @@ function startJob(body: Record<string, unknown>): JobRecord {
       notifyJobSubscribers(true);
     })
     .catch((err) => {
-      if (runProbe) clearInterval(runProbe);
       managed.proc = null;
       managed.record.endedAt = new Date().toISOString();
       managed.record.status = "failed";
@@ -574,19 +577,15 @@ function stopJob(id: string): JobRecord | null {
   if (!managed) return null;
   if (managed.proc && managed.record.status === "running") {
     managed.stopped = true;
-    try {
-      managed.proc.kill("SIGTERM");
-    } catch {
-      // Process may have already exited
-    }
     const p = managed.proc;
+    try {
+      p.kill("SIGTERM");
+    } catch {}
     setTimeout(() => {
       if (managed.proc === p && managed.record.status === "running") {
         try {
           p.kill("SIGKILL");
-        } catch {
-          // Ignore
-        }
+        } catch {}
       }
     }, 4000);
   }
@@ -643,7 +642,7 @@ Bun.serve({
     }
 
     if (url.pathname === "/api/gpu") {
-      return json(await queryGpu());
+      return json(await getGpuCached());
     }
 
     if (url.pathname === "/api/docs") {
@@ -685,44 +684,37 @@ Bun.serve({
     }
 
     if (url.pathname === "/api/stream") {
-      let timer: ReturnType<typeof setInterval> | null = null;
-      let onJobs: ((snap: JobsSnapshot) => void) | null = null;
-      let lastFp = runsFingerprint();
-      const encoder = new TextEncoder();
+      let clientSend: ((chunk: Uint8Array) => boolean) | null = null;
+      const cleanup = () => {
+        if (clientSend) sseClients.delete(clientSend);
+        clientSend = null;
+        if (sseClients.size === 0 && pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      };
 
       const stream = new ReadableStream({
         async start(controller) {
-          const send = (event: string, payload: unknown) => {
+          clientSend = (chunk: Uint8Array) => {
             try {
-              controller.enqueue(
-                encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`),
-              );
+              controller.enqueue(chunk);
+              return true;
             } catch {
-              // Closed stream
+              return false;
             }
           };
-          onJobs = (snap) => send("jobs", snap);
-          jobSubscribers.add(onJobs);
-          send("gpu", await queryGpu());
-          send("jobs", getJobsSnapshot());
-          timer = setInterval(async () => {
-            send("gpu", await queryGpu());
-            const fp = runsFingerprint();
-            if (fp !== lastFp) {
-              lastFp = fp;
-              const active = getActiveJob();
-              if (active && active.record.kind === "train_m1" && !active.record.runId) {
-                detectJobRunId(active);
-                notifyJobSubscribers(true);
-              }
-              send("runs", { fingerprint: fp, ts: Date.now() });
-            }
-          }, 2000);
+          req.signal.addEventListener("abort", cleanup, { once: true });
+          sseClients.add(clientSend);
+          ensurePoller();
+          if (
+            !clientSend(encodeSse("gpu", await getGpuCached())) ||
+            !clientSend(encodeSse("jobs", getJobsSnapshot()))
+          ) {
+            cleanup();
+          }
         },
-        cancel() {
-          if (timer) clearInterval(timer);
-          if (onJobs) jobSubscribers.delete(onJobs);
-        },
+        cancel: cleanup,
       });
 
       return new Response(stream, {

@@ -2,7 +2,7 @@ import { AlertTriangle, ArrowUpRight, Check, Copy, Play, Square, Terminal } from
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { MODEL_PRESETS, type ModelPresetId, presetVramWarning } from "@/lib/format";
 import type { JobKind, JobRecord, JobsSnapshot } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 export interface RunnerContextValue {
   snapshot: JobsSnapshot;
@@ -14,27 +14,6 @@ export interface RunnerContextValue {
 }
 
 export const RunnerContext = createContext<RunnerContextValue | null>(null);
-
-async function copyText(text: string): Promise<boolean> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback for non-HTTPS origins
-    }
-  }
-  const el = document.createElement("textarea");
-  el.value = text;
-  el.setAttribute("readonly", "");
-  el.style.position = "fixed";
-  el.style.opacity = "0";
-  document.body.appendChild(el);
-  el.select();
-  const ok = document.execCommand("copy");
-  document.body.removeChild(el);
-  return ok;
-}
 
 interface ParsedRunSpec {
   kind: JobKind;

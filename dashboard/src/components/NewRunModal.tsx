@@ -15,14 +15,6 @@ interface NewRunModalProps {
 
 const STEP_CHOICES = [100, 200, 500, 1000];
 
-function kvDivisors(heads: number): number[] {
-  const out: number[] = [];
-  for (let i = 1; i <= heads; i++) {
-    if (heads % i === 0) out.push(i);
-  }
-  return out;
-}
-
 export function NewRunModal({
   open,
   defaultPreset,
@@ -318,7 +310,9 @@ export function NewRunModal({
                       onChange={(e) => setKvHeads(Number(e.target.value))}
                       className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono text-[12.5px] text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     >
-                      {kvDivisors(presetInfo.heads).map((k) => (
+                      {Array.from({ length: presetInfo.heads }, (_, i) => i + 1)
+                        .filter((k) => presetInfo.heads % k === 0)
+                        .map((k) => (
                         <option key={k} value={k}>
                           {k} KV {k === presetInfo.heads ? "(MHA 1:1)" : `(GQA ${presetInfo.heads / k}:1)`}
                         </option>
