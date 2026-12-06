@@ -1,9 +1,10 @@
 ![StepZero: learn how LLMs are trained by training small ones on your own GPU](./assets/banner.png)
 
 StepZero is a small PyTorch codebase (a modern decoder-only Transformer, a pretraining
-script, and two optimizers), a local dashboard for watching runs, and a set of lessons
-that walk through the code. It's meant to be worked through with a coding agent:
-[`AGENTS.md`](./AGENTS.md) tells the agent how to set up your machine and how to teach.
+script, and two optimizers), a set of lessons that walk through the code, and a local
+dashboard where you start training runs and watch them live. You can work through it on
+your own or with a coding agent: [`AGENTS.md`](./AGENTS.md) tells the agent how to set up
+your machine and how to teach.
 
 ![Two pretraining runs compared in the StepZero dashboard](./assets/metrics-preview.png)
 
@@ -11,11 +12,9 @@ that walk through the code. It's meant to be worked through with a coding agent:
 
 ## Who it's for
 
-Anyone who wants to understand how LLMs actually learn and behave beyond blog-post level—
-students, builders, researchers, engineers, or curious tinkerers—and who learns best by
-changing one thing and watching what happens. You don't need an ML background. Lessons
-define each term the first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md)
-collects them.
+Anyone who wants to understand how LLMs learn, and who learns best by changing one thing
+and watching what happens. You don't need an ML background. Lessons define each term the
+first time it appears, and [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) collects them.
 
 ## What's in the repo
 
@@ -62,7 +61,13 @@ made-up data.
 
 ## Your first experiment
 
-Train the same model twice, changing only the optimizer:
+Train the same model twice, changing only the optimizer. In the dashboard, click
+**+ New** in the Runs sidebar, pick a preset, and start one run with AdamW and one with
+Muon.
+
+![The New training run dialog](./assets/new-run-preview.png)
+
+Or run the same thing from a terminal:
 
 ```bash
 PYTHONPATH=. python scripts/train_m1.py --preset small --name m1-adamw --optim adamw --steps 200
@@ -107,7 +112,7 @@ runnable experiment cards. You can launch built-in scripts directly from the les
 or the **+ New** button in the Runs sidebar, or run the same commands from your terminal
 or coding agent. Everything streams into Metrics, Rollouts, and Logs.
 
-![The loss-bowl widget from Lesson 00 in the Labs tab](./assets/labs-preview.png)
+![Lesson 04 in the Labs tab: an interactive KV-cache plot above a runnable benchmark card](./assets/labs-preview.png)
 
 Available now:
 
@@ -158,8 +163,7 @@ Then open http://localhost:8080 locally.
 
 The dashboard has no authentication. Its runner only executes allowlisted scripts from
 `scripts/` with validated arguments (no arbitrary shell execution), one job at a time.
-Set `READ_ONLY=1` to disable launching jobs from the UI, and `STEPZERO_PYTHON` if your
-PyTorch environment lives outside `.venv/`. Bind the server to `127.0.0.1`, or to a
+Set `READ_ONLY=1` to disable launching jobs from the UI. Bind the server to `127.0.0.1`, or to a
 private address such as a Tailscale IP when it runs on a remote GPU box. Don't expose it
 to the internet.
 
