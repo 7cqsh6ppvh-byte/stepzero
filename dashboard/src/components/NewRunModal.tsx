@@ -202,17 +202,19 @@ export function NewRunModal({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label className="text-[12px] font-medium text-muted-foreground">Optimizer</label>
-              <div className="grid grid-cols-2 rounded-md border border-border bg-background p-0.5">
+              <div className="flex h-5 items-center">
+                <label className="text-[12px] font-medium text-muted-foreground">Optimizer</label>
+              </div>
+              <div className="grid h-9 grid-cols-2 items-center rounded-md border border-border bg-background p-0.5">
                 {(["adamw", "muon"] as const).map((opt) => (
                   <button
                     key={opt}
                     type="button"
                     onClick={() => setOptim(opt)}
                     className={cn(
-                      "h-8 rounded-[4px] font-mono text-[12.5px] transition-colors",
+                      "h-full rounded-[4px] font-mono text-[12.5px] transition-colors",
                       optim === opt
                         ? "bg-secondary font-medium text-foreground"
                         : "text-muted-foreground hover:text-foreground",
@@ -225,27 +227,18 @@ export function NewRunModal({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="run-steps" className="text-[12px] font-medium text-muted-foreground">
-                Steps
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="run-steps"
-                  type="number"
-                  min={10}
-                  max={5000}
-                  value={steps}
-                  onChange={(e) => setSteps(Math.max(10, Number(e.target.value) || 100))}
-                  className="h-9 w-24 rounded-md border border-border bg-background px-2.5 font-mono text-[13px] text-foreground focus:border-input focus:ring-2 focus:ring-ring focus:outline-none"
-                />
-                <div className="flex flex-wrap gap-1">
+              <div className="flex h-5 items-center justify-between gap-2">
+                <label htmlFor="run-steps" className="text-[12px] font-medium text-muted-foreground">
+                  Steps
+                </label>
+                <div className="flex items-center gap-1">
                   {STEP_CHOICES.map((n) => (
                     <button
                       key={n}
                       type="button"
                       onClick={() => setSteps(n)}
                       className={cn(
-                        "h-7 rounded border px-1.5 font-mono text-[11px] transition-colors",
+                        "h-5 rounded border px-1.5 font-mono text-[10.5px] leading-none transition-colors",
                         steps === n
                           ? "border-input bg-secondary text-foreground"
                           : "border-border text-muted-foreground hover:text-foreground",
@@ -256,6 +249,15 @@ export function NewRunModal({
                   ))}
                 </div>
               </div>
+              <input
+                id="run-steps"
+                type="number"
+                min={10}
+                max={5000}
+                value={steps}
+                onChange={(e) => setSteps(Math.max(10, Number(e.target.value) || 100))}
+                className="h-9 w-full rounded-md border border-border bg-background px-3 font-mono text-[13px] text-foreground focus:border-input focus:ring-2 focus:ring-ring focus:outline-none"
+              />
             </div>
           </div>
 

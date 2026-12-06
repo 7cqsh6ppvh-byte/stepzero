@@ -124,6 +124,33 @@ Coming next, in order: inference and the KV cache, what happens in one training 
 Later: mixture-of-experts and MLA, PPO on fast RL environments, SFT, LoRA, DPO, RL with
 verifiable rewards (GRPO), and multi-GPU training with DDP and FSDP.
 
+## Running on a remote GPU
+
+If your GPU lives on a separate Linux machine or a rented cloud box, run StepZero there
+and open the dashboard from your laptop. You can read lessons, launch runs, and watch
+live metrics without keeping a terminal open.
+
+**Over Tailscale.** Bind the dashboard to your GPU box's Tailscale address and point
+`STEPZERO_PYTHON` at your PyTorch venv if it lives outside `.venv/`:
+
+```bash
+cd dashboard
+HOST=$(tailscale ip -4) STEPZERO_PYTHON=/path/to/venv/bin/python bun run start
+```
+
+Open `http://<tailscale-ip>:8080` from any device on your tailnet. To keep it running
+across reboots without logging into the desktop, wrap it in a `systemd --user` service
+and run `sudo loginctl enable-linger $USER`.
+
+**Over SSH.** Keep the server bound to `127.0.0.1` on the GPU box and forward port `8080`
+from your laptop:
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 user@gpu-box
+```
+
+Then open http://localhost:8080 locally.
+
 ## Security
 
 The dashboard has no authentication. Its runner only executes allowlisted scripts from
