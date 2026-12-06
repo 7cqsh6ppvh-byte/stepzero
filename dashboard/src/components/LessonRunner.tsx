@@ -61,7 +61,12 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
     map[key] = val;
   }
   const kind = map.kind as JobKind | undefined;
-  if (kind !== "verify_model" && kind !== "bench_gpu" && kind !== "train_m1") {
+  if (
+    kind !== "verify_model" &&
+    kind !== "bench_gpu" &&
+    kind !== "bench_kv_cache" &&
+    kind !== "train_m1"
+  ) {
     return null;
   }
   const spec: ParsedRunSpec = { kind };
@@ -99,6 +104,9 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
   if (spec.kind === "verify_model") {
     return `PYTHONPATH=. python scripts/verify_model.py --preset ${preset}`;
   }
+  if (spec.kind === "bench_kv_cache") {
+    return `PYTHONPATH=. python scripts/bench_kv_cache.py --preset ${preset}`;
+  }
   if (spec.kind === "bench_gpu") {
     return "PYTHONPATH=. python scripts/bench_gpu.py";
   }
@@ -122,6 +130,7 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
 const SCRIPT_PATHS: Record<JobKind, string> = {
   verify_model: "scripts/verify_model.py",
   bench_gpu: "scripts/bench_gpu.py",
+  bench_kv_cache: "scripts/bench_kv_cache.py",
   train_m1: "scripts/train_m1.py",
 };
 

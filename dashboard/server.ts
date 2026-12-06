@@ -404,6 +404,19 @@ function buildJobSpec(body: Record<string, unknown>): {
     };
   }
 
+  if (kind === "bench_kv_cache") {
+    const preset = typeof body.preset === "string" ? body.preset : "small";
+    if (!ALLOWED_PRESETS.has(preset)) throw new Error(`Invalid preset: ${preset}`);
+    const argv = ["scripts/bench_kv_cache.py", "--preset", preset];
+    return {
+      kind,
+      argv,
+      command: `PYTHONPATH=. python ${argv.join(" ")}`,
+      label: `Benchmark KV cache (${preset})`,
+      runName: null,
+    };
+  }
+
   if (kind === "train_m1") {
     const preset = typeof body.preset === "string" ? body.preset : "tiny";
     if (!ALLOWED_PRESETS.has(preset)) throw new Error(`Invalid preset: ${preset}`);

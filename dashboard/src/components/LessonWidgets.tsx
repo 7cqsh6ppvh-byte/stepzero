@@ -942,6 +942,188 @@ const RopeGqaWidget = memo(function RopeGqaWidget() {
   );
 });
 
+const SAMPLE_TOKENS = [
+  { word: "attention", logit: 4.8 },
+  { word: "layers", logit: 4.1 },
+  { word: "weights", logit: 3.4 },
+  { word: "tokens", logit: 2.5 },
+  { word: "caching", logit: 1.6 },
+  { word: "bananas", logit: -0.4 },
+];
+
+const KvSamplingWidget = memo(function KvSamplingWidget() {
+  const [promptLen, setPromptLen] = useState(256);
+  const [genTokens, setGenTokens] = useState(128);
+  const [temp, setTemp] = useState(0.8);
+  const [topP, setTopP] = useState(0.9);
+
+  // Relative forward token-passes: cached processes P + G tokens; naive recomputes P + (P+1) + ... + (P+G-1)
+  const cachedPasses = promptLen + genTokens;
+  const naivePasses = (genTokens * (2 * promptLen + genTokens - 1)) / 2;
+  const workRatio = naivePasses / Math.max(1, cachedPasses);
+
+  const sampling = useMemo(() => {
+    const rawProbs = (() => {
+      if (temp <= 0.01) {
+        return SAMPLE_TOKENS.map((_, i) => (i === 0 ? 1 : 0));
+      }
+      const scaled = SAMPLE_TOKENS.map((t) => t.logit / temp);
+      const maxL = Math.max(...scaled);
+      const exps = scaled.map((v) => Math.exp(v - maxL));
+      const sum = exps.reduce((a, b) => a + b, 0);
+      return exps.map((e) => e / sum);
+    })();
+
+    // Exact lab/model.py top-p logic: mask = (cum_probs - sorted_probs) > top_p
+    let cum = 0;
+    const keptFlags = rawProbs.map((p) => {
+      cum += p;
+      return cum - p <= topP;
+    });
+    const keptSum = rawProbs.reduce((acc, p, i) => (keptFlags[i] ? acc + p : acc), 0);
+    const finalProbs = rawProbs.map((p, i) => (keptFlags[i] && keptSum > 0 ? p / keptSum : 0));
+
+    return SAMPLE_TOKENS.map((t, i) => ({
+      word: t.word,
+      raw: rawProbs[i],
+      final: finalProbs[i],
+      kept: keptFlags[i],
+    }));
+  }, [temp, topP]);
+
+  // Build cumulative token-work curve across decode steps 1..genTokens
+  const curvePts = useMemo(() => {
+    const nPts = 24;
+    const maxWork = Math.max(1, naivePasses);
+    const cached: string[] = [];
+    const naive: string[] = [];
+    for (let i = 0; i <= nPts; i++) {
+      const g = Math.round((i / nPts) * genTokens);
+      const x = 36 + (i / nPts) * 244;
+      const cWork = promptLen + g;
+      const nWork = g === 0 ? promptLen : (g * (2 * promptLen + g - 1)) / 2;
+      const cy = 186 - (cWork / maxWork) * 144;
+      const ny = 186 - (nWork / maxWork) * 144;
+      cached.push(`${x.toFixed(1)},${cy.toFixed(1)}`);
+      naive.push(`${x.toFixed(1)},${ny.toFixed(1)}`);
+    }
+    return { cached: cached.join(" "), naive: naive.join(" ") };
+  }, [promptLen, genTokens, naivePasses]);
+
+  const keptCount = sampling.filter((s) => s.kept).length;
+
+  return (
+    <WidgetShell
+      title="KV-cache work savings & temperature / top-p sampling"
+      subtitle="See how KVCache cuts quadratic recomputation and how temperature + top-p reshape next-token probabilities."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Prompt length (prefill)"
+          value={promptLen}
+          display={`${promptLen} tokens`}
+          min={32}
+          max={1024}
+          step={32}
+          onChange={setPromptLen}
+        />
+        <ControlSlider
+          label="Generated tokens (decode)"
+          value={genTokens}
+          display={`${genTokens} tokens`}
+          min={16}
+          max={512}
+          step={16}
+          onChange={setGenTokens}
+        />
+        <ControlSlider
+          label="Temperature"
+          value={temp}
+          display={temp <= 0.01 ? "0.00 (greedy)" : temp.toFixed(2)}
+          min={0.0}
+          max={1.8}
+          step={0.05}
+          onChange={setTemp}
+        />
+        <ControlSlider
+          label="Top-p (nucleus)"
+          value={topP}
+          display={topP.toFixed(2)}
+          min={0.1}
+          max={1.0}
+          step={0.05}
+          onChange={setTopP}
+        />
+      </div>
+
+      <svg
+        viewBox="0 0 640 225"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        {/* Left: Cumulative token forward passes (Cached vs Uncached) */}
+        <text x={36} y={20} fill="var(--foreground)" fontSize={11}>
+          Total token passes (naive vs KVCache)
+        </text>
+        <line x1={36} y1={186} x2={284} y2={186} stroke="var(--border)" />
+        <polyline fill="none" stroke="var(--warn)" strokeWidth={2.2} points={curvePts.naive} />
+        <polyline fill="none" stroke="var(--good)" strokeWidth={2.4} points={curvePts.cached} />
+        <text x={282} y={48} fill="var(--warn)" fontSize={10} textAnchor="end">
+          No cache: {(naivePasses / 1000).toFixed(1)}k
+        </text>
+        <text x={282} y={176} fill="var(--good)" fontSize={10} textAnchor="end">
+          KVCache: {cachedPasses.toLocaleString()}
+        </text>
+        <text x={36} y={206} fill="var(--muted-foreground)" fontSize={10}>
+          token 1
+        </text>
+        <text x={284} y={206} fill="var(--muted-foreground)" fontSize={10} textAnchor="end">
+          token {genTokens} ({workRatio.toFixed(1)}× less work)
+        </text>
+
+        <line x1={314} y1={14} x2={314} y2={212} stroke="var(--border)" />
+
+        {/* Right: Temperature + Top-p token probability bars */}
+        <text x={338} y={20} fill="var(--foreground)" fontSize={11}>
+          Next-token probabilities ({keptCount}/{sampling.length} kept)
+        </text>
+        {sampling.map((item, i) => {
+          const y = 38 + i * 28;
+          const barMax = 165;
+          const barW = Math.max(2, item.final * barMax);
+          return (
+            <g key={item.word} opacity={item.kept ? 1 : 0.32}>
+              <text x={338} y={y + 13} fill="var(--foreground)" fontSize={10.5}>
+                {item.word}
+              </text>
+              <rect x={412} y={y + 2} width={barMax} height={14} rx={3} fill="var(--secondary)" />
+              <rect
+                x={412}
+                y={y + 2}
+                width={barW}
+                height={14}
+                rx={3}
+                fill={item.kept ? "var(--c1)" : "var(--muted-foreground)"}
+              />
+              <text x={616} y={y + 13} fill="var(--muted-foreground)" fontSize={10} textAnchor="end">
+                {item.kept ? `${(item.final * 100).toFixed(1)}%` : "pruned"}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+        <span>
+          KVCache savings <strong className="text-good">{workRatio.toFixed(1)}×</strong> fewer token passes
+        </span>
+        <span>
+          active nucleus <strong className="text-foreground">{keptCount}</strong> token{keptCount === 1 ? "" : "s"}
+        </span>
+      </div>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -949,6 +1131,7 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "model-sizer": ModelSizerWidget,
   "stability-lab": StabilityLabWidget,
   "rope-gqa": RopeGqaWidget,
+  "kv-sampling": KvSamplingWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

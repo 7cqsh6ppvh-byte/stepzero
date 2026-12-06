@@ -555,13 +555,13 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
           )}
         </div>
 
-        <div className="flex h-9 items-center gap-2 rounded-md border border-border bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
+        <div className="flex h-9 w-full items-center gap-2 rounded-md border border-border bg-background px-3 focus-within:ring-2 focus-within:ring-ring sm:w-56 sm:shrink-0">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search this lesson"
-            className="w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none sm:w-52"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
           {query && (
             <button
@@ -636,7 +636,7 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
           {headings.length >= 2 && (
             <aside
               aria-label="On this page"
-              className="sticky top-32 hidden w-52 shrink-0 xl:block"
+              className="sticky top-32 hidden w-56 shrink-0 xl:block"
             >
               <div className="mb-2.5 text-[11.5px] font-medium text-foreground">On this page</div>
               <nav className="border-l border-border">

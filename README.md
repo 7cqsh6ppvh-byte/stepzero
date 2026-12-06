@@ -27,6 +27,7 @@ collects them.
 | `scripts/train_m1.py` | Pretraining on FineWeb-Edu or TinyStories, with `tiny`, `small`, and `medium` presets |
 | `scripts/bench_gpu.py` | Measures your GPU's actual matmul throughput, so MFU numbers mean something |
 | `scripts/verify_model.py` | Prints parameter breakdown and step-0 random loss (`≈ ln(vocab_size)`) on your device |
+| `scripts/bench_kv_cache.py` | Benchmarks prefill vs decode throughput and `KVCache` speedup with exact-match verification |
 | `tests/test_model.py` | Checks causality, RoPE, KV-cache equivalence, and loss masking |
 | `dashboard/` | Bun + React app: metrics, samples, logs, config diffs, and the lessons |
 | `docs/` | Lessons and the glossary |
@@ -117,9 +118,11 @@ Available now:
   QK-Norm with a high-LR ablation.
 - **03 · Modern attention.** RoPE relative rotations, Grouped-Query Attention, and Flash
   SDPA with a GQA vs MHA ablation.
+- **04 · Inference and the KV cache.** Prefill vs decode, static `KVCache`, temperature
+  and top-p sampling, and a live cache speedup benchmark.
 
-Coming next, in order: inference and the KV cache, what happens in one training step
-(BF16, gradient accumulation, `torch.compile`), and optimizers and learning-rate schedules.
+Coming next, in order: what happens in one training step (BF16, gradient accumulation,
+`torch.compile`), and optimizers and learning-rate schedules.
 
 Later: mixture-of-experts and MLA, PPO on fast RL environments, SFT, LoRA, DPO, RL with
 verifiable rewards (GRPO), and multi-GPU training with DDP and FSDP.
