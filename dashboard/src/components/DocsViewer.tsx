@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import mermaid from "mermaid";
+import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { Children, isValidElement, memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -169,6 +170,145 @@ const CodeBlock = memo(function CodeBlock({
   );
 });
 
+interface GlossaryEntry {
+  term: string;
+  definition: string;
+}
+
+interface GlossaryIndex {
+  regex: RegExp;
+  byAlias: Map<string, GlossaryEntry>;
+}
+
+function stripMd(s: string): string {
+  return s.replace(/[`*~]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildGlossaryIndex(markdown: string | undefined): GlossaryIndex | null {
+  if (!markdown) return null;
+  const byAlias = new Map<string, GlossaryEntry>();
+  const addAlias = (alias: string, entry: GlossaryEntry) => {
+    const clean = alias.trim();
+    if (clean.length < 3 || /[=<>()]/.test(clean)) return;
+    const key = clean.toLowerCase();
+    if (!byAlias.has(key)) byAlias.set(key, entry);
+  };
+
+  for (const line of markdown.split("\n")) {
+    const m = line.match(/^-\s+\*\*(.+?)\*\*\s+[—–-]\s+(.+)$/);
+    if (!m) continue;
+    const rawHead = m[1].trim();
+    const entry: GlossaryEntry = {
+      term: stripMd(rawHead),
+      definition: stripMd(m[2]),
+    };
+
+    const head = stripMd(rawHead);
+    const paren = head.match(/^(.+?)\s*\((.+?)\)(.*)$/);
+    const main = (paren ? `${paren[1]} ${paren[3]}` : head).replace(/\s+/g, " ").trim();
+    addAlias(main, entry);
+
+    if (paren) {
+      const inside = paren[2].trim();
+      if (!/[=/*]/.test(inside) && inside.length <= 40) {
+        addAlias(inside, entry);
+        if (paren[3].trim()) addAlias(`${inside} ${paren[3].trim()}`, entry);
+      }
+      if (paren[1].trim() !== main) addAlias(paren[1].trim(), entry);
+    }
+
+    // Handle natural variants like "KV Cache" -> "KV-cache"/"KVCache", "Prefill vs Decode", "FLOPs & 6ND"
+    if (main.includes(" vs ")) {
+      for (const part of main.split(" vs ")) addAlias(part, entry);
+    }
+    if (main.includes(" & ")) {
+      for (const part of main.split(" & ")) addAlias(part, entry);
+    }
+    if (main.toLowerCase() === "kv cache") {
+      addAlias("KV-cache", entry);
+      addAlias("KVCache", entry);
+    }
+    if (main.toLowerCase() === "wsd") {
+      addAlias("Warmup–Stable–Decay", entry);
+    }
+  }
+
+  if (byAlias.size === 0) return null;
+  const sorted = [...byAlias.keys()].sort((a, b) => b.length - a.length);
+  const regex = new RegExp(`(?<![A-Za-z0-9_])(${sorted.map(escapeRegExp).join("|")})(?![A-Za-z0-9_])`, "gi");
+  return { regex, byAlias };
+}
+
+function GlossaryTerm({
+  entry,
+  children,
+  underline = true,
+}: {
+  entry: GlossaryEntry;
+  children: React.ReactNode;
+  underline?: boolean;
+}) {
+  return (
+    <TooltipPrimitive.Root delayDuration={150}>
+      <TooltipPrimitive.Trigger asChild>
+        <span
+          tabIndex={0}
+          className={cn(
+            "cursor-help outline-none focus-visible:rounded-xs focus-visible:ring-1 focus-visible:ring-ring",
+            underline &&
+              "underline decoration-dotted decoration-muted-foreground/55 underline-offset-[3px] transition-colors hover:decoration-foreground",
+          )}
+        >
+          {children}
+        </span>
+      </TooltipPrimitive.Trigger>
+      <TooltipPrimitive.Portal>
+        <TooltipPrimitive.Content
+          side="top"
+          sideOffset={6}
+          className="z-50 max-w-[300px] rounded-lg border border-border bg-popover px-3 py-2.5 text-[12px] leading-relaxed font-normal text-popover-foreground shadow-[0_8px_30px_rgba(0,0,0,0.22)] animate-in fade-in-0 zoom-in-95"
+        >
+          <div className="mb-1 font-medium text-foreground">{entry.term}</div>
+          <div className="text-muted-foreground">{entry.definition}</div>
+        </TooltipPrimitive.Content>
+      </TooltipPrimitive.Portal>
+    </TooltipPrimitive.Root>
+  );
+}
+
+function annotateGlossary(node: React.ReactNode, index: GlossaryIndex | null): React.ReactNode {
+  if (!index) return node;
+  return Children.map(node, (child, i) => {
+    if (typeof child !== "string") return child;
+    index.regex.lastIndex = 0;
+    const parts: React.ReactNode[] = [];
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = index.regex.exec(child)) !== null) {
+      if (match.index > last) parts.push(child.slice(last, match.index));
+      const matched = match[0];
+      const entry = index.byAlias.get(matched.toLowerCase());
+      if (entry) {
+        parts.push(
+          <GlossaryTerm key={`${i}-${match.index}`} entry={entry}>
+            {matched}
+          </GlossaryTerm>,
+        );
+      } else {
+        parts.push(matched);
+      }
+      last = match.index + matched.length;
+    }
+    if (last === 0) return child;
+    if (last < child.length) parts.push(child.slice(last));
+    return parts;
+  });
+}
+
 function slugify(text: string): string {
   return text
     .toLowerCase()
@@ -290,6 +430,15 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
     return out.length > 0 ? out.join("\n") : `_No entries matching "${query}" in ${activeDoc.path}._`;
   }, [activeDoc, query]);
 
+  const glossaryDoc = useMemo(
+    () => docs.find((d) => d.id === "docs/GLOSSARY.md"),
+    [docs],
+  );
+  const glossaryIndex = useMemo(
+    () => (activeDoc?.id === "docs/GLOSSARY.md" ? null : buildGlossaryIndex(glossaryDoc?.content)),
+    [activeDoc?.id, glossaryDoc?.content],
+  );
+
   const headings = useMemo(() => extractHeadings(renderedContent), [renderedContent]);
   const [activeHeading, setActiveHeading] = useState<string>("");
 
@@ -354,16 +503,21 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
           {children}
         </h3>
       ),
-      p: ({ children }) => <p className="mb-3.5 leading-7">{children}</p>,
+      p: ({ children }) => <p className="mb-3.5 leading-7">{annotateGlossary(children, glossaryIndex)}</p>,
       ul: ({ children }) => <ul className="mb-4 list-disc space-y-2.5 pl-4">{children}</ul>,
       ol: ({ children, start }) => (
         <ol start={start} className="mb-4 list-decimal space-y-2 pl-5">
           {children}
         </ol>
       ),
-      li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+      li: ({ children }) => <li className="leading-relaxed">{annotateGlossary(children, glossaryIndex)}</li>,
       hr: () => <hr className="my-6 border-border/70" />,
-      strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
+      strong: ({ children }) => (
+        <strong className="font-semibold text-foreground">
+          {annotateGlossary(children, glossaryIndex)}
+        </strong>
+      ),
+      em: ({ children }) => <em>{annotateGlossary(children, glossaryIndex)}</em>,
       code: ({ className, children }) => {
         const text = String(children).replace(/\n$/, "");
         if (className === "language-mermaid") {
@@ -382,11 +536,22 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
             </code>
           );
         }
-        return (
+        const inlineCode = (
           <code className="rounded-[4px] border border-border bg-secondary px-1.5 py-px font-mono text-[0.85em] text-foreground">
             {children}
           </code>
         );
+        const entry = glossaryIndex?.byAlias.get(text.trim().toLowerCase());
+        if (entry) {
+          return (
+            <GlossaryTerm entry={entry} underline={false}>
+              <code className="rounded-[4px] border border-dashed border-muted-foreground/50 bg-secondary px-1.5 py-px font-mono text-[0.85em] text-foreground transition-colors hover:border-foreground">
+                {children}
+              </code>
+            </GlossaryTerm>
+          );
+        }
+        return inlineCode;
       },
       pre: ({ children }) => {
         if (isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
@@ -420,7 +585,9 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
       ),
       th: ({ children }) => <th className="px-3.5 py-2.5 font-medium">{children}</th>,
       td: ({ children }) => (
-        <td className="border-t border-border/60 px-3.5 py-2.5 align-top">{children}</td>
+        <td className="border-t border-border/60 px-3.5 py-2.5 align-top">
+          {annotateGlossary(children, glossaryIndex)}
+        </td>
       ),
       details: ({ children }) => (
         <details className="group my-3 rounded-lg border border-border bg-secondary/40 px-4 py-2.5 text-[14px]">
@@ -433,7 +600,7 @@ export const DocsViewer = memo(function DocsViewer({ docs, dark }: DocsViewerPro
         </summary>
       ),
     }),
-    [dark],
+    [dark, glossaryIndex],
   );
 
   if (docs.length === 0) {
