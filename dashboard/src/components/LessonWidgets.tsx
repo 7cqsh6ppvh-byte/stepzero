@@ -1124,6 +1124,274 @@ const KvSamplingWidget = memo(function KvSamplingWidget() {
   );
 });
 
+const TrainingStepLabWidget = memo(function TrainingStepLabWidget() {
+  const [paramsM, setParamsM] = useState(114);
+  const [microBatch, setMicroBatch] = useState(16);
+  const [gradAccum, setGradAccum] = useState(4);
+  const [seqLen, setSeqLen] = useState(1024);
+
+  const weightsGb = (paramsM * 1e6 * 4) / 1e9;
+  const gradsGb = (paramsM * 1e6 * 4) / 1e9;
+  const optimGb = (paramsM * 1e6 * 8) / 1e9;
+  // Empirical activation footprint matching our 114M (12L, d=768, B=16, T=1024 -> ~10 GB)
+  const scaleFactor = Math.sqrt(paramsM / 114);
+  const actGb = 10.0 * (microBatch / 16) * (seqLen / 1024) * scaleFactor;
+  const totalGb = weightsGb + gradsGb + optimGb + actGb;
+  const batchTokens = microBatch * gradAccum * seqLen;
+
+  const wPct = (weightsGb / totalGb) * 100;
+  const gPct = (gradsGb / totalGb) * 100;
+  const oPct = (optimGb / totalGb) * 100;
+  const aPct = (actGb / totalGb) * 100;
+
+  return (
+    <WidgetShell
+      title="Training VRAM & gradient accumulation budget"
+      subtitle="Halve micro-batch and double grad_accum to keep batch tokens identical while cutting activation VRAM in half."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <ControlSlider
+          label="Model size (parameters)"
+          value={paramsM}
+          display={`${paramsM}M`}
+          min={25}
+          max={500}
+          step={25}
+          onChange={setParamsM}
+        />
+        <ControlSlider
+          label="Micro-batch size"
+          value={microBatch}
+          display={`${microBatch} seqs`}
+          min={2}
+          max={32}
+          step={2}
+          onChange={setMicroBatch}
+        />
+        <ControlSlider
+          label="Gradient accumulation steps"
+          value={gradAccum}
+          display={`${gradAccum}×`}
+          min={1}
+          max={16}
+          step={1}
+          onChange={setGradAccum}
+        />
+        <ControlSlider
+          label="Context length (seq_len)"
+          value={seqLen}
+          display={`${seqLen} tokens`}
+          min={256}
+          max={2048}
+          step={256}
+          onChange={setSeqLen}
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex h-3.5 w-full overflow-hidden rounded-full bg-secondary">
+          <div style={{ width: `${wPct}%` }} className="bg-link" title="Master weights (FP32)" />
+          <div style={{ width: `${gPct}%` }} className="bg-warn" title="Gradients" />
+          <div style={{ width: `${oPct}%` }} className="bg-c4" title="AdamW states (m, v)" />
+          <div style={{ width: `${aPct}%` }} className="bg-good" title="Forward activations" />
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-link" />
+            Weights {weightsGb.toFixed(2)} GB
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-warn" />
+            Grads {gradsGb.toFixed(2)} GB
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-c4" />
+            AdamW m+v {optimGb.toFixed(2)} GB
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-good" />
+            Activations {actGb.toFixed(2)} GB ({aPct.toFixed(0)}%)
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+          <div className="text-[10.5px] text-muted-foreground">Estimated Peak VRAM</div>
+          <div className="mt-0.5 font-mono text-[16px] font-semibold tabular-nums">
+            {totalGb.toFixed(1)} GB
+          </div>
+          <div className="font-mono text-[10.5px] text-muted-foreground">
+            static {(weightsGb + gradsGb + optimGb).toFixed(1)} GB + act {actGb.toFixed(1)} GB
+          </div>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+          <div className="text-[10.5px] text-muted-foreground">Effective Batch / Step</div>
+          <div className="mt-0.5 font-mono text-[16px] font-semibold tabular-nums">
+            {batchTokens.toLocaleString()}
+          </div>
+          <div className="font-mono text-[10.5px] text-muted-foreground">
+            {microBatch} × {gradAccum} × {seqLen} tokens
+          </div>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+          <div className="text-[10.5px] text-muted-foreground">Loss Scale Factor</div>
+          <div className="mt-0.5 font-mono text-[16px] font-semibold tabular-nums">
+            1 / {gradAccum}
+          </div>
+          <div className="font-mono text-[10.5px] text-muted-foreground">
+            per micro-batch backward
+          </div>
+        </div>
+      </div>
+    </WidgetShell>
+  );
+});
+
+const RAW_SINGULAR_VALS = [1.0, 0.42, 0.24, 0.14, 0.08, 0.04];
+
+function newtonSchulzScalar(s: number, steps: number): number {
+  let x = s;
+  for (let i = 0; i < steps; i++) {
+    const x2 = x * x;
+    x = 3.4445 * x - 4.775 * x * x2 + 2.0315 * x * x2 * x2;
+  }
+  return Math.max(0, Math.min(1.4, x));
+}
+
+const LrScheduleLabWidget = memo(function LrScheduleLabWidget() {
+  const [totalSteps, setTotalSteps] = useState(1000);
+  const [warmupSteps, setWarmupSteps] = useState(100);
+  const [nsSteps, setNsSteps] = useState(5);
+
+  const { wsdPts, cosPts } = useMemo(() => {
+    const n = 80;
+    const wsd: string[] = [];
+    const cos: string[] = [];
+    const decaySteps = Math.max(1, Math.floor(0.2 * totalSteps));
+    const stableEnd = totalSteps - decaySteps;
+
+    for (let i = 0; i <= n; i++) {
+      const step = Math.round((i / n) * totalSteps);
+      const x = 36 + (i / n) * 250;
+
+      const wMult =
+        step < warmupSteps
+          ? (step + 1) / Math.max(1, warmupSteps)
+          : step < stableEnd
+            ? 1.0
+            : Math.max(0.05, 1.0 - 0.95 * ((step - stableEnd) / decaySteps));
+
+      const cMult =
+        step < warmupSteps
+          ? (step + 1) / Math.max(1, warmupSteps)
+          : 0.1 + 0.45 * (1 + Math.cos(Math.PI * Math.min(1, (step - warmupSteps) / Math.max(1, totalSteps - warmupSteps))));
+
+      wsd.push(`${x.toFixed(1)},${(186 - wMult * 144).toFixed(1)}`);
+      cos.push(`${x.toFixed(1)},${(186 - cMult * 144).toFixed(1)}`);
+    }
+    return { wsdPts: wsd.join(" "), cosPts: cos.join(" ") };
+  }, [totalSteps, warmupSteps]);
+
+  const nsVals = useMemo(
+    () => RAW_SINGULAR_VALS.map((s) => newtonSchulzScalar(s, nsSteps)),
+    [nsSteps],
+  );
+
+  return (
+    <WidgetShell
+      title="WSD vs Cosine schedule & Muon Newton-Schulz orthogonalization"
+      subtitle="Compare WSD's flat plateau against Cosine decay, and step Newton-Schulz iterations from 0 to 5."
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ControlSlider
+          label="Total steps"
+          value={totalSteps}
+          display={String(totalSteps)}
+          min={200}
+          max={3000}
+          step={100}
+          onChange={setTotalSteps}
+        />
+        <ControlSlider
+          label="Warmup steps"
+          value={warmupSteps}
+          display={String(warmupSteps)}
+          min={10}
+          max={300}
+          step={10}
+          onChange={setWarmupSteps}
+        />
+        <ControlSlider
+          label="Muon Newton-Schulz steps"
+          value={nsSteps}
+          display={`${nsSteps} ${nsSteps === 0 ? "(raw grad)" : "iters"}`}
+          min={0}
+          max={5}
+          step={1}
+          onChange={setNsSteps}
+        />
+      </div>
+
+      <svg
+        viewBox="0 0 640 225"
+        className="w-full rounded-lg border border-border bg-card font-mono"
+      >
+        {/* Left: WSD vs Cosine LR multiplier */}
+        <text x={36} y={20} fill="var(--foreground)" fontSize={11}>
+          LR multiplier: WSD (green) vs Cosine (blue)
+        </text>
+        <line x1={36} y1={186} x2={286} y2={186} stroke="var(--border)" />
+        <line x1={36} y1={42} x2={286} y2={42} stroke="var(--border)" strokeDasharray="3 3" />
+        <polyline fill="none" stroke="var(--c1)" strokeWidth={2.2} strokeDasharray="5 3" points={cosPts} />
+        <polyline fill="none" stroke="var(--good)" strokeWidth={2.4} points={wsdPts} />
+        <text x={36} y={206} fill="var(--muted-foreground)" fontSize={10}>
+          step 0
+        </text>
+        <text x={286} y={206} fill="var(--muted-foreground)" fontSize={10} textAnchor="end">
+          step {totalSteps}
+        </text>
+
+        <line x1={318} y1={14} x2={318} y2={212} stroke="var(--border)" />
+
+        {/* Right: Singular values before/after Newton-Schulz */}
+        <text x={346} y={20} fill="var(--foreground)" fontSize={11}>
+          Update singular values (ns_steps = {nsSteps})
+        </text>
+        <line x1={346} y1={186} x2={614} y2={186} stroke="var(--border)" />
+        <line x1={346} y1={66} x2={614} y2={66} stroke="var(--border)" strokeDasharray="3 3" />
+        <text x={614} y={62} fill="var(--muted-foreground)" fontSize={9.5} textAnchor="end">
+          target ≈ 1.0
+        </text>
+        {nsVals.map((v, i) => {
+          const barW = 30;
+          const x = 356 + i * 42;
+          const h = Math.max(3, (v / 1.2) * 144);
+          return (
+            <g key={i}>
+              <rect
+                x={x}
+                y={186 - h}
+                width={barW}
+                height={h}
+                rx={3}
+                fill={nsSteps === 0 ? "var(--warn)" : "var(--good)"}
+                opacity={0.9}
+              />
+              <text x={x + barW / 2} y={204} fill="var(--muted-foreground)" fontSize={9.5} textAnchor="middle">
+                σ{i + 1}
+              </text>
+              <text x={x + barW / 2} y={180 - h} fill="var(--foreground)" fontSize={9} textAnchor="middle">
+                {v.toFixed(2)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </WidgetShell>
+  );
+});
+
 const WIDGETS: Record<string, React.ComponentType> = {
   "loss-bowl": LossBowlWidget,
   "linear-fit": LinearFitWidget,
@@ -1132,6 +1400,8 @@ const WIDGETS: Record<string, React.ComponentType> = {
   "stability-lab": StabilityLabWidget,
   "rope-gqa": RopeGqaWidget,
   "kv-sampling": KvSamplingWidget,
+  "training-step-lab": TrainingStepLabWidget,
+  "lr-schedule-lab": LrScheduleLabWidget,
 };
 
 export function LessonWidget({ name }: { name: string }) {

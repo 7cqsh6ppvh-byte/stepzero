@@ -125,12 +125,13 @@ Available now:
   SDPA with a GQA vs MHA ablation.
 - **04 · Inference and the KV cache.** Prefill vs decode, static `KVCache`, temperature
   and top-p sampling, and a live cache speedup benchmark.
+- **05 · Inside one training step.** BF16 mixed precision, gradient accumulation, VRAM
+  accounting, `torch.compile`, and MFU with a compiled vs eager ablation.
+- **06 · Optimizers and learning-rate schedules.** AdamW, hybrid Muon (Newton-Schulz
+  orthogonalization), and WSD vs Cosine schedules with a live AdamW vs Muon ablation.
 
-Coming next, in order: what happens in one training step (BF16, gradient accumulation,
-`torch.compile`), and optimizers and learning-rate schedules.
-
-Later: mixture-of-experts and MLA, PPO on fast RL environments, SFT, LoRA, DPO, RL with
-verifiable rewards (GRPO), and multi-GPU training with DDP and FSDP.
+Coming next: mixture-of-experts and MLA, PPO on fast RL environments, SFT, LoRA, DPO, RL
+with verifiable rewards (GRPO), and multi-GPU training with DDP and FSDP.
 
 ## Running on a remote GPU
 

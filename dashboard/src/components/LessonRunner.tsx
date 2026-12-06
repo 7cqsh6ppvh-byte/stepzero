@@ -25,6 +25,7 @@ interface ParsedRunSpec {
   lr?: number;
   schedule?: "wsd" | "cosine";
   qk_norm?: boolean;
+  compile?: boolean;
   n_kv_heads?: number | "mha";
 }
 
@@ -60,6 +61,8 @@ function parseRunBlock(raw: string): ParsedRunSpec | null {
   if (map.schedule === "wsd" || map.schedule === "cosine") spec.schedule = map.schedule;
   if (map.qk_norm === "false") spec.qk_norm = false;
   if (map.qk_norm === "true") spec.qk_norm = true;
+  if (map.compile === "false") spec.compile = false;
+  if (map.compile === "true") spec.compile = true;
   if (map.n_kv_heads === "mha") {
     spec.n_kv_heads = "mha";
   } else if (map.n_kv_heads && Number.isFinite(Number(map.n_kv_heads))) {
@@ -101,6 +104,7 @@ function buildDisplayCommand(spec: ParsedRunSpec, preset: ModelPresetId): string
   if (spec.schedule && spec.schedule !== "wsd") parts.push(`--schedule ${spec.schedule}`);
   if (spec.lr !== undefined) parts.push(`--lr ${spec.lr}`);
   if (spec.qk_norm === false) parts.push("--no-qk-norm");
+  if (spec.compile === false) parts.push("--no-compile");
   const kv = resolveKvHeads(spec.n_kv_heads, preset);
   if (kv !== undefined) parts.push(`--n-kv-heads ${kv}`);
   return parts.join(" ");
@@ -183,6 +187,7 @@ export const LessonRunner = memo(function LessonRunner({ raw }: { raw: string })
         if (spec.lr !== undefined) payload.lr = spec.lr;
         if (spec.schedule) payload.schedule = spec.schedule;
         if (spec.qk_norm !== undefined) payload.qk_norm = spec.qk_norm;
+        if (spec.compile !== undefined) payload.compile = spec.compile;
         const kv = resolveKvHeads(spec.n_kv_heads, preset);
         if (kv !== undefined) payload.n_kv_heads = kv;
       }

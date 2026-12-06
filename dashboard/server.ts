@@ -498,6 +498,7 @@ function buildJobSpec(body: Record<string, unknown>): {
   }
 
   if (body.qk_norm === false) argv.push("--no-qk-norm");
+  if (body.compile === false) argv.push("--no-compile");
 
   if (body.n_kv_heads !== undefined && body.n_kv_heads !== null && body.n_kv_heads !== "") {
     const kv = Number(body.n_kv_heads);
