@@ -251,8 +251,11 @@ export function App() {
   const soloRun = (id: string) => setSelectedIds([id]);
 
   const deleteRun = useCallback(async (id: string) => {
-    const res = await fetch(`/api/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
-    if (!res.ok) return;
+    const res = await fetch(`/api/runs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`Delete failed (${res.status})`);
     const payload = (await res.json()) as { runs?: RunSummary[] };
     setSelectedIds((prev) => prev.filter((x) => x !== id));
     setDetails((prev) => {
